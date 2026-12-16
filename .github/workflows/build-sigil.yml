@@ -1,7 +1,7 @@
 name: Build Sigil
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -10,21 +10,91 @@ on:
   push:
     branches: [ main, master ]
     paths:
+      # A submodule update changes this gitlink, not files beneath it.
+      - 'bin/src/argosy-sigil'
       - 'bin/src/argosy-sigil/**'
       - '.github/workflows/build-sigil.yml'
   pull_request:
     paths:
+      - 'bin/src/argosy-sigil'
       - 'bin/src/argosy-sigil/**'
       - '.github/workflows/build-sigil.yml'
+  schedule:
+    # Weekly upstream-main check. Successful updates go straight to main.
+    - cron: '17 6 * * 1'
   workflow_dispatch:
+    inputs:
+      update_to_latest:
+        description: 'Build the latest argosy-sigil main and publish it to Kyodai main'
+        type: boolean
+        default: false
+
+concurrency:
+  group: build-sigil-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.resolve.outputs.should_build }}
+      update_source: ${{ steps.resolve.outputs.update_source }}
+      sigil_sha: ${{ steps.resolve.outputs.sigil_sha }}
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Resolve sigil revision
+      id: resolve
+      env:
+        UPDATE_REQUESTED: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.update_to_latest) }}
+      run: |
+        set -euo pipefail
+        current="$(git rev-parse HEAD:bin/src/argosy-sigil)"
+        latest="$current"
+
+        if [[ "$UPDATE_REQUESTED" == "true" ]]; then
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "Automatic upstream updates are only published to main (current ref: $GITHUB_REF)." >&2
+            exit 1
+          fi
+          latest="$(git ls-remote https://github.com/rommapp/argosy-sigil.git refs/heads/main | awk '{print $1}')"
+          if [[ ! "$latest" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Could not resolve a valid argosy-sigil main SHA." >&2
+            exit 1
+          fi
+        fi
+
+        update_source=false
+        should_build=true
+        if [[ "$latest" != "$current" ]]; then
+          update_source=true
+        elif [[ "$UPDATE_REQUESTED" == "true" ]]; then
+          should_build=false
+          echo "argosy-sigil is already current at $current"
+        fi
+
+        echo "Current sigil: $current"
+        echo "Selected sigil: $latest"
+        echo "should_build=$should_build" >> "$GITHUB_OUTPUT"
+        echo "update_source=$update_source" >> "$GITHUB_OUTPUT"
+        echo "sigil_sha=$latest" >> "$GITHUB_OUTPUT"
+
   build-windows:
+    needs: prepare
+    if: needs.prepare.outputs.should_build == 'true'
     runs-on: windows-2022
     steps:
     - uses: actions/checkout@v4
       with:
         submodules: recursive
+
+    - name: Select upstream sigil revision
+      if: needs.prepare.outputs.update_source == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        git -C bin/src/argosy-sigil fetch --depth=1 origin "${{ needs.prepare.outputs.sigil_sha }}"
+        git -C bin/src/argosy-sigil checkout --detach "${{ needs.prepare.outputs.sigil_sha }}"
 
     - name: Setup CMake
       uses: jwlawson/actions-setup-cmake@v2
@@ -56,22 +126,45 @@ jobs:
         path: bin/sigil/win/*
 
   build-linux:
+    needs: prepare
+    if: needs.prepare.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
       with:
         submodules: recursive
 
+    - name: Select upstream sigil revision
+      if: needs.prepare.outputs.update_source == 'true'
+      run: |
+        set -euo pipefail
+        git -C bin/src/argosy-sigil fetch --depth=1 origin "${{ needs.prepare.outputs.sigil_sha }}"
+        git -C bin/src/argosy-sigil checkout --detach "${{ needs.prepare.outputs.sigil_sha }}"
+
+    - uses: actions/setup-go@v5
+      with:
+        go-version-file: bin/src/argosy-sigil/bindings/go/go.mod
+
+    - uses: actions/setup-python@v5
+      id: python
+      with:
+        python-version: '3.x'
+
     - name: Install dependencies
       run: |
         sudo apt-get update
         sudo apt-get install -y cmake build-essential
+        python -m pip install cffi pytest setuptools
 
     - name: Build
       working-directory: bin/src/argosy-sigil
       run: |
-        cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS=-DZSTD_DISABLE_ASM -DSIGIL_BUILD_CLI=ON -DSIGIL_BUILD_TESTS=OFF
+        cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS=-DZSTD_DISABLE_ASM -DSIGIL_BUILD_CLI=ON -DSIGIL_BUILD_TESTS=ON "-DSIGIL_BINDING_PYTHON=${{ steps.python.outputs.python-path }}"
         cmake --build build --parallel
+
+    - name: Test
+      working-directory: bin/src/argosy-sigil
+      run: ctest --test-dir build -C Release --output-on-failure
 
     - name: Copy Binary
       run: |
@@ -86,11 +179,20 @@ jobs:
         path: bin/sigil/linux/sigil
 
   build-android:
+    needs: prepare
+    if: needs.prepare.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
       with:
         submodules: recursive
+
+    - name: Select upstream sigil revision
+      if: needs.prepare.outputs.update_source == 'true'
+      run: |
+        set -euo pipefail
+        git -C bin/src/argosy-sigil fetch --depth=1 origin "${{ needs.prepare.outputs.sigil_sha }}"
+        git -C bin/src/argosy-sigil checkout --detach "${{ needs.prepare.outputs.sigil_sha }}"
 
     - name: Setup Android NDK
       uses: nttld/setup-ndk@v1
@@ -135,9 +237,13 @@ jobs:
         path: bin/sigil/android/*
 
   commit-binaries:
-    needs: [build-windows, build-linux, build-android]
+    needs: [prepare, build-windows, build-linux, build-android]
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: write
+    if: >-
+      needs.prepare.outputs.should_build == 'true' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     steps:
     - uses: actions/checkout@v4
 
@@ -148,23 +254,49 @@ jobs:
 
     - name: Organize binaries
       run: |
+        set -euo pipefail
         mkdir -p bin/sigil/win
         mkdir -p bin/sigil/linux
         mkdir -p bin/sigil/android
 
-        cp artifacts/sigil-windows/sigil.exe bin/sigil/win/ || true
-        cp artifacts/sigil-windows/sigil-arm64.exe bin/sigil/win/ || true
-        cp artifacts/sigil-linux-x64/sigil bin/sigil/linux/ || true
-        cp artifacts/sigil-android/sigil-arm64.bin bin/sigil/android/ || true
-        cp artifacts/sigil-android/sigil-armv7.bin bin/sigil/android/ || true
+        cp artifacts/sigil-windows/sigil.exe bin/sigil/win/
+        cp artifacts/sigil-windows/sigil-arm64.exe bin/sigil/win/
+        cp artifacts/sigil-linux-x64/sigil bin/sigil/linux/
+        cp artifacts/sigil-android/sigil-arm64.bin bin/sigil/android/
+        cp artifacts/sigil-android/sigil-armv7.bin bin/sigil/android/
 
-        chmod +x bin/sigil/linux/sigil || true
-        chmod +x bin/sigil/android/* || true
+        chmod +x bin/sigil/linux/sigil
+        chmod +x bin/sigil/android/*
 
     - name: Commit and push
+      env:
+        UPDATE_SOURCE: ${{ needs.prepare.outputs.update_source }}
+        SIGIL_SHA: ${{ needs.prepare.outputs.sigil_sha }}
       run: |
+        set -euo pipefail
         git config --local user.email "action@github.com"
         git config --local user.name "GitHub Action"
+
+        if [[ "$UPDATE_SOURCE" == "true" ]]; then
+          # The final job does not need the submodule worktree to update its gitlink.
+          git update-index --cacheinfo "160000,${SIGIL_SHA},bin/src/argosy-sigil"
+        fi
         git add bin/sigil/
-        git diff --staged --quiet || git commit -m "Update sigil binaries"
-        git push
+
+        if git diff --staged --quiet; then
+          echo "No sigil source or binary changes to publish."
+          exit 0
+        fi
+
+        if [[ "$UPDATE_SOURCE" == "true" ]]; then
+          git commit -m "Update argosy-sigil to ${SIGIL_SHA:0:12}" \
+            -m "Rebuild the bundled Windows, Linux, and Android sigil binaries." \
+            -m "[skip ci]"
+          # Do not force-push; publish only if the update rebases cleanly onto main.
+          git fetch origin main
+          git rebase origin/main
+          git push origin HEAD:main
+        else
+          git commit -m "Update sigil binaries"
+          git push
+        fi
