@@ -12,7 +12,7 @@ const SLUG_MAP := {
 	"ngc": "gamecube",
 }
 
-const SUPPORTED_SLUGS := ["psp", "psx", "ps2", "switch", "3ds", "wii", "wiiu", "gamecube"]
+const SUPPORTED_SLUGS := ["psp", "psx", "ps2", "switch", "3ds", "wii", "wiiu", "gamecube", "xbox"]
 
 static func sigil_slug_for(platform_slug: String) -> String:
 	var slug: String = SLUG_MAP.get(platform_slug, platform_slug)
