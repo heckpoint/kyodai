@@ -109,6 +109,10 @@ func _ready():
 	if not games_grid:
 		push_error("[LibraryView] games_grid is null! Cannot initialize.")
 		return
+
+	# Library is the only view with an A–Z carousel. Reserve its edge even while
+	# the letter map is loading so asynchronous results never resize the cards.
+	games_grid.reserve_letter_carousel_space = true
 	
 	var card_scene = load("res://components/cards/game_card.tscn") as PackedScene
 	var initial_zoom: float = 0.25
@@ -171,6 +175,7 @@ func _setup_az_carousel() -> void:
 	_az_carousel = AZLetterCarousel.new()
 	_az_carousel.name = "AZLetterCarousel"
 	_az_carousel.visible = false  # Shown once the letter map loads.
+	_az_carousel.set_horizontal(games_grid.is_letter_carousel_horizontal())
 	_az_carousel.letter_selected.connect(_on_az_letter_selected)
 	# Scrubbing teleports through many letters per second; suppress network
 	# cover loads for the duration (cache-only) and fetch on finger-lift so
@@ -184,6 +189,17 @@ func _setup_az_carousel() -> void:
 	_az_flash = AZLetterFlash.new()
 	_az_flash.name = "AZLetterFlash"
 	games_grid.add_child(_az_flash)
+
+	if not games_grid.view_configuration_changed.is_connected(_sync_az_carousel_orientation):
+		games_grid.view_configuration_changed.connect(_sync_az_carousel_orientation)
+	_sync_az_carousel_orientation()
+
+func _sync_az_carousel_orientation() -> void:
+	if not _az_carousel or not is_instance_valid(_az_carousel) or not games_grid:
+		return
+	# Preserve the map, active letter, and visibility across live mode changes,
+	# theme rebuilds, and dual-screen reparenting; only presentation changes.
+	_az_carousel.set_horizontal(games_grid.is_letter_carousel_horizontal())
 
 func _load_letter_index() -> void:
 	"""Query first-character run lengths and derive the letter -> index map."""

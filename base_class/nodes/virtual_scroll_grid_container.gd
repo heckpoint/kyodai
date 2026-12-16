@@ -29,6 +29,9 @@ signal item_created(item, index)
 ## on this (same-frame wakeup) instead of polling per frame while the
 ## cold-cache count load is in flight.
 signal total_count_applied(count)
+## Emitted after mode/orientation-owned geometry is updated. Library uses this
+## to keep its optional A–Z carousel aligned with the grid's scroll direction.
+signal view_configuration_changed
 
 @export var card_scene: PackedScene
 @export var data_buffer_multiplier: int = 5
@@ -215,6 +218,7 @@ const _RATIO_LOOKUP: Array[float] = [
 	3.0 / 4.0,   # 2 = 3:4
 	1.0,         # 3 = 1:1
 	16.0 / 11.0, # 4 = 16:11
+	9.0 / 5.0,   # 5 = 9:5
 ]
 
 # Grid separation (padding) - loaded from settings, defaults to 10 DP
@@ -224,6 +228,21 @@ var grid_separation: int = int(M3Units.dp(10))
 # viewport for all layout math) on all four sides. Internal for now.
 const GRID_OUTER_MARGIN_DP := 22.0
 var grid_outer_margin: int = 0
+
+## Library opts in because it owns the only A–Z carousel. The reservation is
+## stable while a view exists (including empty/loading states), so asynchronous
+## letter-map loads never change card geometry or zoom stops.
+const LETTER_CAROUSEL_INSET_DP := 34.0
+var reserve_letter_carousel_space: bool = false:
+	set(value):
+		if reserve_letter_carousel_space == value:
+			return
+		reserve_letter_carousel_space = value
+		_apply_scroll_insets()
+		if _ready_called:
+			_force_layout_once = true
+			_schedule_layout_recalc()
+var _letter_carousel_inset_px: float = 0.0
 
 ## When true (GRID mode only), the grid is split into viewport-sized pages
 ## separated by spacer lines in the flow; scrolling snaps between pages.
@@ -604,6 +623,8 @@ func _configure_view_mode() -> void:
 			_flow_container.vertical = true
 	_update_center_container_flags()
 	_update_flow_container_flags()
+	_apply_scroll_insets()
+	view_configuration_changed.emit()
 
 func _update_view_mode() -> void:
 	"""Apply view-mode configuration and rebuild the card buffer."""
@@ -653,11 +674,40 @@ func _get_focus_scale_inverted() -> bool:
 	# GRID: card starts at 1.0 and grows to focus_scale when focused.
 	return view_mode == ViewMode.LIST or view_mode == ViewMode.CAROUSEL
 
+func is_letter_carousel_horizontal() -> bool:
+	# Only horizontal GRID gets the new bottom strip. LIST/CAROUSEL retain the
+	# Library's existing side strip even though CAROUSEL scrolls horizontally.
+	return view_mode == ViewMode.GRID and not grid_vertical
+
+func _get_letter_carousel_inset() -> Vector2:
+	if not reserve_letter_carousel_space or _letter_carousel_inset_px <= 0.0:
+		return Vector2.ZERO
+	return Vector2(0.0, _letter_carousel_inset_px) if is_letter_carousel_horizontal() else Vector2(_letter_carousel_inset_px, 0.0)
+
+func _apply_scroll_insets() -> void:
+	# Keep the physical viewport and _get_available_size() derived from the same
+	# per-side values. Otherwise exact-fill cards and zoom stops disagree with
+	# the space that is actually visible on screen.
+	grid_outer_margin = int(M3Units.dp(GRID_OUTER_MARGIN_DP))
+	_letter_carousel_inset_px = M3Units.dp(LETTER_CAROUSEL_INSET_DP) if reserve_letter_carousel_space else 0.0
+	if not _scroll_container:
+		return
+	var carousel := _get_letter_carousel_inset()
+	_scroll_container.offset_left = grid_outer_margin
+	_scroll_container.offset_top = grid_outer_margin
+	_scroll_container.offset_right = -grid_outer_margin - carousel.x
+	_scroll_container.offset_bottom = -grid_outer_margin - carousel.y
+
 func _get_available_size() -> Vector2:
 	# The outer margin insets the effective viewport on all sides; every layout
 	# consumer (zoom stops, exact-fill, centering, visible ranges, page groups)
-	# computes against this inset size.
-	var inset := Vector2(grid_outer_margin * 2.0, grid_outer_margin * 2.0)
+	# computes against this inset size. The optional carousel occupies only the
+	# right or bottom edge, never both.
+	var carousel := _get_letter_carousel_inset()
+	var inset := Vector2(
+		grid_outer_margin * 2.0 + carousel.x,
+		grid_outer_margin * 2.0 + carousel.y
+	)
 	# During deterministic sizing, use the size supplied by Main/UIManager rather
 	# than the grid's own size, which may not reflect the final container size yet.
 	if _deterministic_available_size.x > 0.0 and _deterministic_available_size.y > 0.0:
@@ -669,6 +719,28 @@ func _get_available_size() -> Vector2:
 	if debug_mode:
 		if DEBUG_LOG: print("[Grid] _get_available_size: vertical=", vertical, " size=", size, " result=", result)
 	return result
+
+var _scale_refresh_queued: bool = false
+
+func refresh_scale() -> void:
+	# ThemeManager walks existing nodes on scale changes; grids are not recreated
+	# on every path (notably collections/platform tabs and DS reparenting).
+	_apply_scroll_insets()
+	if not _ready_called or startup_layout_suppressed or _scale_refresh_queued:
+		return
+	_scale_refresh_queued = true
+	call_deferred("_finish_scale_refresh")
+
+func _finish_scale_refresh() -> void:
+	_scale_refresh_queued = false
+	if not is_inside_tree():
+		return
+	if UIManager:
+		var target_view = UIManager.get_view_for_grid(self)
+		var available: Vector2 = UIManager.compute_grid_available_size(self, target_view)
+		recalculate_layout_with_size(available)
+	else:
+		refresh_dimensions()
 
 func _get_normal_stride() -> float:
 	if _cached_normal_stride > 0:
@@ -944,6 +1016,8 @@ func _on_card_settings_state_changed(mask: int) -> void:
 		return
 
 	var state = UIManager.card_settings_state
+	if mask & CardSettingsState.ChangeMask.MEDIA_SHAPE:
+		print("[RatioDiag] grid got mask=%d idx=%d -> cached=%.3f base=%s" % [mask, state.media_aspect_ratio, _get_media_aspect_ratio(), _get_base_dimensions_for_mode()])
 
 	if debug_mode:
 		if DEBUG_LOG: print("[Grid] settings changed mask=", mask, " display_mode=", state.display_mode, " media_ratio=", state.media_aspect_ratio, " cached_display=", _cached_card_display_mode, " cached_ratio=", _cached_media_aspect_ratio)
@@ -969,6 +1043,10 @@ func _on_card_settings_state_changed(mask: int) -> void:
 
 	# Display mode / content alignment / media aspect ratio
 	if mask & (CardSettingsState.ChangeMask.DISPLAY | CardSettingsState.ChangeMask.MEDIA_SHAPE):
+		# A media ratio change alters the base card geometry, so the layout
+		# must re-derive cells from the fresh ratio before cards are refreshed.
+		if mask & CardSettingsState.ChangeMask.MEDIA_SHAPE:
+			_recalculate_layout()
 		refresh_all_card_configs()
 		# Effects are rebuilt only after the final display/media layout exists.
 		_effect_queue.request_after_layout()
@@ -1960,13 +2038,9 @@ func _setup_ui():
 	_scroll_container.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_scroll_container.write_immediate(0.0)
 	_scroll_container.clip_contents = true
-	# Universal outer margin: inset the scroll container on all sides. The
-	# effective viewport for layout math is inset in _get_available_size().
-	grid_outer_margin = int(M3Units.dp(GRID_OUTER_MARGIN_DP))
-	_scroll_container.offset_left = grid_outer_margin
-	_scroll_container.offset_top = grid_outer_margin
-	_scroll_container.offset_right = -grid_outer_margin
-	_scroll_container.offset_bottom = -grid_outer_margin
+	# Universal outer margin plus any Library-owned carousel reservation. The
+	# effective viewport for layout math uses the same per-side insets.
+	_apply_scroll_insets()
 	# Scrollbar is not needed; navigation uses mouse wheel, keyboard, or controller.
 	# Hiding it removes the scrollbar-width feedback loop from the layout math.
 	_scroll_container.vertical_scroll_mode = ScrollContainer.ScrollMode.SCROLL_MODE_SHOW_NEVER

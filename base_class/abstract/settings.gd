@@ -172,7 +172,7 @@ static func _preset(s: SettingsVar) -> SettingsVar:
 # the user explicitly chooses a text-only alignment from the toolbar.
 @export var library_card_text_alignment := _preset(SettingsVar.new(Type.ARRAY, 0, State.INTERNAL, "Text Alignment", "How title and platform text align within the card's text bounds", 0.0, 3.0, 1.0, ["Follow Content", "Left", "Center", "Right"]))
 @export var library_card_text_focused_only := _preset(SettingsVar.new(Type.BOOL, false, State.INTERNAL, "Focused Only", "Hide title and platform text on every unfocused game card"))
-@export var card_media_aspect_ratio := _preset(SettingsVar.new(Type.ARRAY, 0, State.INTERNAL, "Card Media Ratio", "Aspect ratio of the card's media panel", 0.0, 4.0, 1.0, ["Fill", "2:3", "3:4", "1:1", "16:11"]))
+@export var card_media_aspect_ratio := _preset(SettingsVar.new(Type.ARRAY, 0, State.INTERNAL, "Card Media Ratio", "Aspect ratio of the card's media panel", 0.0, 5.0, 1.0, ["Fill", "2:3", "3:4", "1:1", "16:11", "9:5"]))
 @export var library_card_display_mode := _preset(SettingsVar.new(Type.ARRAY, 0, State.INTERNAL, "Card Display Mode", "How game cards appear in the library", 0.0, 2.0, 1.0, ["Standard", "Transparent", "Media Only"]))
 
 

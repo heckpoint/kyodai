@@ -9,7 +9,6 @@ const FSM := preload("res://managers/system_manager/filesystem_sub_manager.gd")
 
 # Nodes (set during initialize)
 var _zoom_slider: M3Slider = null
-var _view_mode_group: M3ButtonGroup = null
 var _more_button: M3IconButton = null
 var _mask: Panel = null
 var _toolbar: PanelContainer = null
@@ -56,7 +55,6 @@ func initialize(
 	if _toolbar:
 		_toolbar.z_index = OverlayLayers.TOOLBAR_Z
 	_zoom_slider = _main_content_vbox.get_node_or_null("controlbar_background/controlbar_hbox/ControlBarLeft/M3Slider_Zoom")
-	_view_mode_group = _main_content_vbox.get_node_or_null("controlbar_background/controlbar_hbox/ControlBarRight/M3ButtonGroup")
 	_more_button = _main_content_vbox.get_node_or_null("controlbar_background/controlbar_hbox/ControlBarRight/M3IconButton_More")
 	_user_avatar = _main_content_vbox.get_node_or_null("controlbar_background/controlbar_hbox/ControlBarLeft/UserAvatar")
 	_platform_indicator = _main_content_vbox.get_node_or_null("controlbar_background/PlatformIndicator")
@@ -119,10 +117,6 @@ func connect_signals() -> void:
 	# so the slider cannot override the saved zoom during initial layout.
 	if _zoom_slider:
 		_zoom_slider.drag_ended.connect(_on_zoom_changed_finished)
-
-	# Connect view mode buttons
-	if _view_mode_group:
-		_view_mode_group.selection_changed.connect(_on_view_mode_changed)
 
 	# Connect more-options button
 	if _more_button:
@@ -258,15 +252,11 @@ func sync_zoom_slider_to_view(view_name: String) -> void:
 	if VirtualScrollGridContainer.startup_layout_suppressed:
 		return
 	if not UIManager._is_grid_view_name(view_name):
-		if _view_mode_group:
-			_view_mode_group.visible = false
 		if _zoom_slider:
 			_zoom_slider.visible = false
 		_set_platform_indicator_visible(false)
 		return
 
-	if _view_mode_group:
-		_view_mode_group.visible = true
 	if _zoom_slider:
 		_zoom_slider.visible = true
 	_set_platform_indicator_visible(view_name == "Library")
@@ -502,35 +492,14 @@ func save_zoom_ratio(ratio: float) -> void:
 		_zoom_save_timer.start()
 
 # ============================================================================
-# View mode buttons
+# View mode menu
 # ============================================================================
 
-func sync_view_mode_button_to_setting() -> void:
-	if not _view_mode_group or not DataManager:
-		return
-
-	var layout_mode_val = _sv_layout_mode.value if _sv_layout_mode else 0
-
-	var button_index: int
-	match layout_mode_val:
-		0: button_index = 0  # Grid
-		1: button_index = 1  # List
-		2: button_index = 2  # Carousel
-		_: button_index = 0
-
-	# Block signals during programmatic sync so it isn't treated as a user change.
-	_view_mode_group.set_block_signals(true)
-	_view_mode_group.select_button(button_index)
-	_view_mode_group.set_block_signals(false)
-
-func _on_view_mode_changed(selected_indices: Array[int]) -> void:
-	if selected_indices.is_empty():
-		return
-
+func _set_view_mode(mode_index: int) -> void:
 	var new_mode: VirtualScrollGridContainer.ViewMode
 	var setting_value: int
 
-	match selected_indices[0]:
+	match mode_index:
 		0:  # Grid
 			new_mode = VirtualScrollGridContainer.ViewMode.GRID
 			setting_value = 0
@@ -597,6 +566,18 @@ func _on_more_button_pressed() -> void:
 		if grid:
 			is_grid = grid.view_mode == VirtualScrollGridContainer.ViewMode.GRID
 			is_horizontal = not grid.grid_vertical
+
+	# Layout is read when the menu opens, so presets and UI rebuilds never leave
+	# a persistent button group out of sync with the shared settings state.
+	if current_view and UIManager.get_view_grid(current_view):
+		var layout_mode: int = int(_sv_layout_mode.value) if _sv_layout_mode else 0
+		var layout_submenu := M3Menu.new()
+		layout_submenu.auto_free = false
+		layout_submenu.radio_group = true
+		layout_submenu.add_check_item("Grid", layout_mode == 0, func(): _set_view_mode(0))
+		layout_submenu.add_check_item("List", layout_mode == 1, func(): _set_view_mode(1))
+		layout_submenu.add_check_item("Carousel", layout_mode == 2, func(): _set_view_mode(2))
+		menu.add_submenu_item("Layout", layout_submenu, "view-grid")
 
 	# Read the check state from the persisted setting (the shared source of
 	# truth across all views), not from a single grid's applied state.
@@ -669,6 +650,7 @@ func _on_more_button_pressed() -> void:
 	ratio_submenu.add_check_item("3:4", media_ratio == 2, func(): _set_card_media_ratio(2))
 	ratio_submenu.add_check_item("1:1", media_ratio == 3, func(): _set_card_media_ratio(3))
 	ratio_submenu.add_check_item("16:11", media_ratio == 4, func(): _set_card_media_ratio(4))
+	ratio_submenu.add_check_item("9:5", media_ratio == 5, func(): _set_card_media_ratio(5))
 	menu.add_submenu_item("Card Media Ratio", ratio_submenu, "aspect-ratio")
 
 	# Content Alignment submenu
@@ -732,11 +714,15 @@ func _set_card_display_mode(mode: int) -> void:
 			DataManager.save_settings()
 
 func _set_card_media_ratio(ratio: int) -> void:
+	print("[RatioDiag] toolbar click -> _set_card_media_ratio(%d)" % ratio)
 	if DataManager:
 		var setting = DataManager.get_setting("card_media_aspect_ratio")
 		if setting:
 			DataManager.set_setting(ratio, setting)
 			DataManager.save_settings()
+			print("[RatioDiag] saved; stored value=%s" % str(DataManager.get_setting("card_media_aspect_ratio").value))
+	else:
+		print("[RatioDiag] DataManager is null!")
 
 func _set_content_alignment(alignment: int) -> void:
 	if DataManager:

@@ -186,6 +186,7 @@ func set_text_focused_only(value: bool) -> bool:
 	return true
 
 func set_media_aspect_ratio(value: int) -> bool:
+	print("[RatioDiag] state.set_media_aspect_ratio(%d) (current=%d)" % [value, media_aspect_ratio])
 	if media_aspect_ratio == value:
 		return false
 	media_aspect_ratio = value

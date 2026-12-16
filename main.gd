@@ -178,7 +178,6 @@ func _ready():
 
 	# Set initial view controls
 	phase_start_us = Time.get_ticks_usec()
-	UIManager.toolbar.sync_view_mode_button_to_setting()
 	UIManager.toolbar.sync_zoom_slider_to_view("Home")
 	if DEBUG_LOG: print("[Main] view mode setup elapsed_us=", Time.get_ticks_usec() - phase_start_us)
 
@@ -396,7 +395,6 @@ func _on_viewport_resized(_new_size: Vector2) -> void:
 
 func _on_preset_applied() -> void:
 	"""Sync UI controls after a theme preset is applied."""
-	UIManager.toolbar.sync_view_mode_button_to_setting()
 	# Re-apply zoom to all views (deferred so grids have valid dimensions)
 	UIManager.toolbar.call_deferred("load_and_apply_saved_zoom")
 

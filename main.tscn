@@ -2,16 +2,12 @@
 
 [ext_resource type="Script" uid="uid://4p4i1nlgkicx" path="res://main.gd" id="1_main"]
 [ext_resource type="PackedScene" uid="uid://c8yvxg3ulq3a8" path="res://components/library_background.tscn" id="4_libbg"]
-[ext_resource type="FontFile" uid="uid://kpqnmnf162g0" path="res://addons/icons-fonts/icons_fonts/ControllerIcons/promptfont.ttf" id="4_vivmo"]
 [ext_resource type="Script" uid="uid://63mocgx1dxi4" path="res://addons/m3/components/M3Slider.gd" id="4_w48qg"]
-[ext_resource type="Script" uid="uid://dc5stkkoubv5o" path="res://addons/m3/components/M3ButtonGroup.gd" id="4_ycdy4"]
 [ext_resource type="Script" uid="uid://ca1nbgxeetvm3" path="res://addons/m3/components/M3IconButton.gd" id="5_w48qg"]
 [ext_resource type="Script" uid="uid://sgqdjn7yeqxm" path="res://addons/onscreenkeyboard/onscreen_keyboard.gd" id="6_onscreenkeyboard"]
 [ext_resource type="Script" uid="uid://dpvnpkj275ewq" path="res://addons/AynThor/AynThorManager.gd" id="8_aynthor"]
 [ext_resource type="Script" uid="uid://dt6xlxivwdgeh" path="res://components/overlays/launch_transition_overlay.gd" id="11_launchoverlay"]
 [ext_resource type="Script" uid="uid://4uvqmmcc48yl" path="res://components/overlays/view_transition_overlay.gd" id="12_viewtransition"]
-[ext_resource type="Script" uid="uid://iy5cq2cs4uq1" path="res://addons/icons-fonts/nodes/FontIcon.gd" id="fonticon"]
-[ext_resource type="Script" uid="uid://55wn6pkc4a3m" path="res://addons/icons-fonts/resources/FontIconSetting.gd" id="fonticonsettings"]
 [ext_resource type="Script" uid="uid://dai80ong4t12f" path="res://addons/m3/components/M3Label.gd" id="m3label"]
 [ext_resource type="Script" uid="uid://o1avq0i1uh8t" path="res://components/platform_indicator.gd" id="platformindicator"]
 [ext_resource type="Script" uid="uid://7dljpnnm0uvx" path="res://components/user_avatar.gd" id="useravatar"]
@@ -39,38 +35,44 @@ content_margin_right = 0.0
 content_margin_bottom = 4.0
 bg_color = Color(0, 0, 0, 0)
 
-[sub_resource type="LabelSettings" id="LabelSettings_2cqfq"]
-font = ExtResource("4_vivmo")
-font_size = 32
-shadow_size = 0
-shadow_color = Color(1, 1, 1, 1)
-shadow_offset = Vector2(0, 0)
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_efxa6"]
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(0, 0, 0, 1)
+shadow_color = Color(1, 1, 1, 0)
 
-[sub_resource type="Resource" id="FontIconSettings_zoom_out"]
-script = ExtResource("fonticonsettings")
-icon_font = "ControllerIcons"
-icon_name = "analog-r-left"
-icon_size = 32
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_dg77c"]
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(0, 0, 0, 1)
+shadow_color = Color(1, 1, 1, 0)
 
-[sub_resource type="LabelSettings" id="LabelSettings_yaehf"]
-font = ExtResource("4_vivmo")
-font_size = 32
-shadow_size = 0
-shadow_color = Color(1, 1, 1, 1)
-shadow_offset = Vector2(0, 0)
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_ycdy4"]
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(0, 0, 0, 1)
+shadow_color = Color(1, 1, 1, 0)
 
-[sub_resource type="Resource" id="FontIconSettings_zoom_in"]
-script = ExtResource("fonticonsettings")
-icon_font = "ControllerIcons"
-icon_name = "analog-r-right"
-icon_size = 32
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_w48qg"]
+content_margin_left = 0.0
+content_margin_top = 0.0
+content_margin_right = 0.0
+content_margin_bottom = 0.0
+bg_color = Color(0, 0, 0, 1)
+shadow_color = Color(1, 1, 1, 0)
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_vivmo"]
 content_margin_left = 0.0
 content_margin_top = 0.0
 content_margin_right = 0.0
 content_margin_bottom = 0.0
-bg_color = Color(0.92, 0.9055686, 0.91639215, 1)
+bg_color = Color(0.28627452, 0.27058825, 0.30980393, 0.38)
 shadow_color = Color(1, 1, 1, 0)
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_2cqfq"]
@@ -82,189 +84,13 @@ bg_color = Color(0, 0, 0, 1)
 shadow_color = Color(1, 1, 1, 0)
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_yaehf"]
-content_margin_left = 0.0
-content_margin_top = 0.0
-content_margin_right = 0.0
-content_margin_bottom = 0.0
-bg_color = Color(0.869302, 0.8547702, 0.8678651, 1)
-shadow_color = Color(1, 1, 1, 0)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_074og"]
-content_margin_left = 0.0
-content_margin_top = 0.0
-content_margin_right = 0.0
-content_margin_bottom = 0.0
-bg_color = Color(0, 0, 0, 1)
-shadow_color = Color(1, 1, 1, 0)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_cegan"]
-content_margin_left = 0.0
-content_margin_top = 0.0
-content_margin_right = 0.0
-content_margin_bottom = 0.0
-bg_color = Color(0.28627452, 0.27058825, 0.30980393, 0.38)
-shadow_color = Color(1, 1, 1, 0)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_82xsv"]
-content_margin_left = 0.0
-content_margin_top = 0.0
-content_margin_right = 0.0
-content_margin_bottom = 0.0
-bg_color = Color(0.92, 0.9055686, 0.91639215, 1)
-shadow_color = Color(1, 1, 1, 0)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_getpj"]
-content_margin_left = 0.0
-content_margin_top = 0.0
-content_margin_right = 0.0
-content_margin_bottom = 0.0
-bg_color = Color(0.92, 0.9055686, 0.91639215, 1)
-shadow_color = Color(1, 1, 1, 0)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_ryguw"]
-content_margin_left = 0.0
-content_margin_top = 0.0
-content_margin_right = 0.0
-content_margin_bottom = 0.0
-bg_color = Color(0, 0, 0, 1)
-shadow_color = Color(1, 1, 1, 0)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_d13ii"]
-content_margin_left = 0.0
-content_margin_top = 0.0
-content_margin_right = 0.0
-content_margin_bottom = 0.0
-bg_color = Color(0.869302, 0.8547702, 0.8678651, 1)
-shadow_color = Color(1, 1, 1, 0)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_1u8w0"]
-content_margin_left = 0.0
-content_margin_top = 0.0
-content_margin_right = 0.0
-content_margin_bottom = 0.0
-bg_color = Color(0, 0, 0, 1)
-shadow_color = Color(1, 1, 1, 0)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_0odxb"]
-content_margin_left = 0.0
-content_margin_top = 0.0
-content_margin_right = 0.0
-content_margin_bottom = 0.0
-bg_color = Color(0.28627452, 0.27058825, 0.30980393, 0.38)
-shadow_color = Color(1, 1, 1, 0)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_lswn8"]
-content_margin_left = 0.0
-content_margin_top = 0.0
-content_margin_right = 0.0
-content_margin_bottom = 0.0
-bg_color = Color(0.92, 0.9055686, 0.91639215, 1)
-shadow_color = Color(1, 1, 1, 0)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_a6jrf"]
-content_margin_left = 0.0
-content_margin_top = 0.0
-content_margin_right = 0.0
-content_margin_bottom = 0.0
-bg_color = Color(0.92, 0.9055686, 0.91639215, 1)
-shadow_color = Color(1, 1, 1, 0)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_xuqvo"]
-content_margin_left = 0.0
-content_margin_top = 0.0
-content_margin_right = 0.0
-content_margin_bottom = 0.0
-bg_color = Color(0, 0, 0, 1)
-shadow_color = Color(1, 1, 1, 0)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_qsp4k"]
-content_margin_left = 0.0
-content_margin_top = 0.0
-content_margin_right = 0.0
-content_margin_bottom = 0.0
-bg_color = Color(0.869302, 0.8547702, 0.8678651, 1)
-shadow_color = Color(1, 1, 1, 0)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_kq58d"]
-content_margin_left = 0.0
-content_margin_top = 0.0
-content_margin_right = 0.0
-content_margin_bottom = 0.0
-bg_color = Color(0, 0, 0, 1)
-shadow_color = Color(1, 1, 1, 0)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_seu75"]
-content_margin_left = 0.0
-content_margin_top = 0.0
-content_margin_right = 0.0
-content_margin_bottom = 0.0
-bg_color = Color(0.28627452, 0.27058825, 0.30980393, 0.38)
-shadow_color = Color(1, 1, 1, 0)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_htxhm"]
-content_margin_left = 0.0
-content_margin_top = 0.0
-content_margin_right = 0.0
-content_margin_bottom = 0.0
-bg_color = Color(0.92, 0.9055686, 0.91639215, 1)
-shadow_color = Color(1, 1, 1, 0)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_jq2sk"]
-content_margin_left = 0.0
-content_margin_top = 0.0
-content_margin_right = 0.0
-content_margin_bottom = 0.0
-bg_color = Color(0, 0, 0, 1)
-shadow_color = Color(1, 1, 1, 0)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_4k2k6"]
-content_margin_left = 0.0
-content_margin_top = 0.0
-content_margin_right = 0.0
-content_margin_bottom = 0.0
-bg_color = Color(0, 0, 0, 1)
-shadow_color = Color(1, 1, 1, 0)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_0rl1p"]
-content_margin_left = 0.0
-content_margin_top = 0.0
-content_margin_right = 0.0
-content_margin_bottom = 0.0
-bg_color = Color(0, 0, 0, 1)
-shadow_color = Color(1, 1, 1, 0)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_ok6jj"]
-content_margin_left = 0.0
-content_margin_top = 0.0
-content_margin_right = 0.0
-content_margin_bottom = 0.0
-bg_color = Color(0, 0, 0, 1)
-shadow_color = Color(1, 1, 1, 0)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_facbu"]
-content_margin_left = 0.0
-content_margin_top = 0.0
-content_margin_right = 0.0
-content_margin_bottom = 0.0
-bg_color = Color(0.28627452, 0.27058825, 0.30980393, 0.38)
-shadow_color = Color(1, 1, 1, 0)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_b1qrp"]
-content_margin_left = 0.0
-content_margin_top = 0.0
-content_margin_right = 0.0
-content_margin_bottom = 0.0
-bg_color = Color(0, 0, 0, 1)
-shadow_color = Color(1, 1, 1, 0)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_come4"]
 bg_color = Color(1, 0.9843137, 0.99607843, 1)
 corner_radius_top_left = 4
 corner_radius_top_right = 4
 corner_radius_bottom_right = 4
 corner_radius_bottom_left = 4
 
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_h8e4i"]
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_074og"]
 bg_color = Color(0.90588236, 0.8784314, 0.9254902, 1)
 border_width_left = 1
 border_width_top = 1
@@ -276,7 +102,7 @@ corner_radius_top_right = 4
 corner_radius_bottom_right = 4
 corner_radius_bottom_left = 4
 
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_4lmeg"]
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_cegan"]
 bg_color = Color(0.71482354, 0.6930196, 0.732549, 1)
 border_width_left = 1
 border_width_top = 1
@@ -288,14 +114,14 @@ corner_radius_top_right = 4
 corner_radius_bottom_right = 4
 corner_radius_bottom_left = 4
 
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_0cp0l"]
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_82xsv"]
 bg_color = Color(0, 0, 0, 1)
 corner_radius_top_left = 4
 corner_radius_top_right = 4
 corner_radius_bottom_right = 4
 corner_radius_bottom_left = 4
 
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_d2t1y"]
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_getpj"]
 bg_color = Color(0.71482354, 0.6930196, 0.732549, 1)
 border_width_left = 1
 border_width_top = 1
@@ -307,7 +133,7 @@ corner_radius_top_right = 4
 corner_radius_bottom_right = 4
 corner_radius_bottom_left = 4
 
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_gngh3"]
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_ryguw"]
 bg_color = Color(0, 0, 0, 1)
 border_width_left = 4
 border_width_top = 4
@@ -384,136 +210,28 @@ size_flags_horizontal = 3
 layout_mode = 2
 script = ExtResource("useravatar")
 
-[node name="ZoomOutIcon" type="Label" parent="RootLayout/ContentWrapper/MainContentVBox/controlbar_background/controlbar_hbox/ControlBarLeft" unique_id=1438207356]
-custom_minimum_size = Vector2(32, 0)
-layout_mode = 2
-text = "↽"
-label_settings = SubResource("LabelSettings_2cqfq")
-script = ExtResource("fonticon")
-icon_settings = SubResource("FontIconSettings_zoom_out")
-
 [node name="M3Slider_Zoom" type="Control" parent="RootLayout/ContentWrapper/MainContentVBox/controlbar_background/controlbar_hbox/ControlBarLeft" unique_id=1438207355]
 layout_mode = 2
 size_flags_vertical = 4
 script = ExtResource("4_w48qg")
 slider_size = 0
+start_icon_name = "magnify-minus-outline"
+inset_icon_size = 12
+end_icon_name = "magnify-plus-outline"
 min_value = 0.15
 max_value = 0.5
 step = 0.05
 value = 0.15
-min_width_dp = 100.0
+min_width_dp = 112.0
+m3_tooltip_text = "Zoom (Right Stick Left/Right)"
 metadata/_custom_type_script = "uid://63mocgx1dxi4"
-
-[node name="ZoomInIcon" type="Label" parent="RootLayout/ContentWrapper/MainContentVBox/controlbar_background/controlbar_hbox/ControlBarLeft" unique_id=1438207357]
-custom_minimum_size = Vector2(32, 0)
-layout_mode = 2
-text = "⇁"
-label_settings = SubResource("LabelSettings_yaehf")
-script = ExtResource("fonticon")
-icon_settings = SubResource("FontIconSettings_zoom_in")
+metadata/m3_tooltip_text = "Zoom (Right Stick Left/Right)"
+metadata/m3_tooltip_variant = 0
 
 [node name="ControlBarRight" type="HBoxContainer" parent="RootLayout/ContentWrapper/MainContentVBox/controlbar_background/controlbar_hbox" unique_id=1052941465]
 layout_mode = 2
 size_flags_horizontal = 3
 alignment = 2
-
-[node name="M3ButtonGroup" type="HBoxContainer" parent="RootLayout/ContentWrapper/MainContentVBox/controlbar_background/controlbar_hbox/ControlBarRight" unique_id=575083622]
-layout_mode = 2
-size_flags_vertical = 4
-theme_override_constants/separation = 0
-script = ExtResource("4_ycdy4")
-mode = 1
-shape = 0
-metadata/_custom_type_script = "uid://dc5stkkoubv5o"
-
-[node name="Grid" type="Button" parent="RootLayout/ContentWrapper/MainContentVBox/controlbar_background/controlbar_hbox/ControlBarRight/M3ButtonGroup" unique_id=1245219119]
-layout_mode = 2
-size_flags_horizontal = 0
-size_flags_vertical = 0
-theme_override_colors/font_color = Color(0, 0, 0, 1)
-theme_override_colors/font_focus_color = Color(0, 0, 0, 1)
-theme_override_colors/font_pressed_color = Color(0, 0, 0, 1)
-theme_override_colors/font_hover_color = Color(0, 0, 0, 1)
-theme_override_colors/font_hover_pressed_color = Color(0, 0, 0, 1)
-theme_override_colors/font_disabled_color = Color(0.10980392, 0.105882354, 0.12156863, 0.38)
-theme_override_font_sizes/font_size = 1
-theme_override_styles/normal = SubResource("StyleBoxFlat_vivmo")
-theme_override_styles/normal_mirrored = SubResource("StyleBoxFlat_vivmo")
-theme_override_styles/pressed = SubResource("StyleBoxFlat_2cqfq")
-theme_override_styles/pressed_mirrored = SubResource("StyleBoxFlat_2cqfq")
-theme_override_styles/hover = SubResource("StyleBoxFlat_yaehf")
-theme_override_styles/hover_mirrored = SubResource("StyleBoxFlat_yaehf")
-theme_override_styles/hover_pressed = SubResource("StyleBoxFlat_074og")
-theme_override_styles/hover_pressed_mirrored = SubResource("StyleBoxFlat_074og")
-theme_override_styles/disabled = SubResource("StyleBoxFlat_cegan")
-theme_override_styles/focus = SubResource("StyleBoxFlat_82xsv")
-toggle_mode = true
-button_pressed = true
-script = ExtResource("5_w48qg")
-icon_button_size = 1
-icon_button_variant = 1
-button_type = 1
-icon_name = "view-grid"
-metadata/_custom_type_script = "uid://ca1nbgxeetvm3"
-
-[node name="List" type="Button" parent="RootLayout/ContentWrapper/MainContentVBox/controlbar_background/controlbar_hbox/ControlBarRight/M3ButtonGroup" unique_id=1403336029]
-layout_mode = 2
-size_flags_horizontal = 0
-size_flags_vertical = 0
-theme_override_colors/font_color = Color(0.28627452, 0.27058825, 0.30980393, 1)
-theme_override_colors/font_focus_color = Color(0.28627452, 0.27058825, 0.30980393, 1)
-theme_override_colors/font_pressed_color = Color(0.28627452, 0.27058825, 0.30980393, 1)
-theme_override_colors/font_hover_color = Color(0.28627452, 0.27058825, 0.30980393, 1)
-theme_override_colors/font_hover_pressed_color = Color(0.28627452, 0.27058825, 0.30980393, 1)
-theme_override_colors/font_disabled_color = Color(0.10980392, 0.105882354, 0.12156863, 0.38)
-theme_override_font_sizes/font_size = 1
-theme_override_styles/normal = SubResource("StyleBoxFlat_getpj")
-theme_override_styles/normal_mirrored = SubResource("StyleBoxFlat_getpj")
-theme_override_styles/pressed = SubResource("StyleBoxFlat_ryguw")
-theme_override_styles/pressed_mirrored = SubResource("StyleBoxFlat_ryguw")
-theme_override_styles/hover = SubResource("StyleBoxFlat_d13ii")
-theme_override_styles/hover_mirrored = SubResource("StyleBoxFlat_d13ii")
-theme_override_styles/hover_pressed = SubResource("StyleBoxFlat_1u8w0")
-theme_override_styles/hover_pressed_mirrored = SubResource("StyleBoxFlat_1u8w0")
-theme_override_styles/disabled = SubResource("StyleBoxFlat_0odxb")
-theme_override_styles/focus = SubResource("StyleBoxFlat_lswn8")
-toggle_mode = true
-script = ExtResource("5_w48qg")
-icon_button_size = 1
-icon_button_variant = 1
-button_variant = 0
-button_type = 1
-icon_name = "view-list"
-metadata/_custom_type_script = "uid://ca1nbgxeetvm3"
-
-[node name="Carosel" type="Button" parent="RootLayout/ContentWrapper/MainContentVBox/controlbar_background/controlbar_hbox/ControlBarRight/M3ButtonGroup" unique_id=686027265]
-layout_mode = 2
-size_flags_horizontal = 0
-size_flags_vertical = 0
-theme_override_colors/font_color = Color(0.28627452, 0.27058825, 0.30980393, 1)
-theme_override_colors/font_focus_color = Color(0.28627452, 0.27058825, 0.30980393, 1)
-theme_override_colors/font_pressed_color = Color(0.28627452, 0.27058825, 0.30980393, 1)
-theme_override_colors/font_hover_color = Color(0.28627452, 0.27058825, 0.30980393, 1)
-theme_override_colors/font_hover_pressed_color = Color(0.28627452, 0.27058825, 0.30980393, 1)
-theme_override_colors/font_disabled_color = Color(0.10980392, 0.105882354, 0.12156863, 0.38)
-theme_override_font_sizes/font_size = 1
-theme_override_styles/normal = SubResource("StyleBoxFlat_a6jrf")
-theme_override_styles/normal_mirrored = SubResource("StyleBoxFlat_a6jrf")
-theme_override_styles/pressed = SubResource("StyleBoxFlat_xuqvo")
-theme_override_styles/pressed_mirrored = SubResource("StyleBoxFlat_xuqvo")
-theme_override_styles/hover = SubResource("StyleBoxFlat_qsp4k")
-theme_override_styles/hover_mirrored = SubResource("StyleBoxFlat_qsp4k")
-theme_override_styles/hover_pressed = SubResource("StyleBoxFlat_kq58d")
-theme_override_styles/hover_pressed_mirrored = SubResource("StyleBoxFlat_kq58d")
-theme_override_styles/disabled = SubResource("StyleBoxFlat_seu75")
-theme_override_styles/focus = SubResource("StyleBoxFlat_htxhm")
-toggle_mode = true
-script = ExtResource("5_w48qg")
-icon_button_size = 1
-icon_button_variant = 1
-button_type = 1
-icon_name = "view-carousel"
-metadata/_custom_type_script = "uid://ca1nbgxeetvm3"
 
 [node name="M3IconButton_More" type="Button" parent="RootLayout/ContentWrapper/MainContentVBox/controlbar_background/controlbar_hbox/ControlBarRight" unique_id=1391264046]
 layout_mode = 2
@@ -526,16 +244,16 @@ theme_override_colors/font_hover_color = Color(0, 0, 0, 1)
 theme_override_colors/font_hover_pressed_color = Color(0, 0, 0, 1)
 theme_override_colors/font_disabled_color = Color(0.10980392, 0.105882354, 0.12156863, 0.38)
 theme_override_font_sizes/font_size = 1
-theme_override_styles/normal = SubResource("StyleBoxFlat_jq2sk")
-theme_override_styles/normal_mirrored = SubResource("StyleBoxFlat_jq2sk")
-theme_override_styles/pressed = SubResource("StyleBoxFlat_4k2k6")
-theme_override_styles/pressed_mirrored = SubResource("StyleBoxFlat_4k2k6")
-theme_override_styles/hover = SubResource("StyleBoxFlat_0rl1p")
-theme_override_styles/hover_mirrored = SubResource("StyleBoxFlat_0rl1p")
-theme_override_styles/hover_pressed = SubResource("StyleBoxFlat_ok6jj")
-theme_override_styles/hover_pressed_mirrored = SubResource("StyleBoxFlat_ok6jj")
-theme_override_styles/disabled = SubResource("StyleBoxFlat_facbu")
-theme_override_styles/focus = SubResource("StyleBoxFlat_b1qrp")
+theme_override_styles/normal = SubResource("StyleBoxFlat_efxa6")
+theme_override_styles/normal_mirrored = SubResource("StyleBoxFlat_efxa6")
+theme_override_styles/pressed = SubResource("StyleBoxFlat_dg77c")
+theme_override_styles/pressed_mirrored = SubResource("StyleBoxFlat_dg77c")
+theme_override_styles/hover = SubResource("StyleBoxFlat_ycdy4")
+theme_override_styles/hover_mirrored = SubResource("StyleBoxFlat_ycdy4")
+theme_override_styles/hover_pressed = SubResource("StyleBoxFlat_w48qg")
+theme_override_styles/hover_pressed_mirrored = SubResource("StyleBoxFlat_w48qg")
+theme_override_styles/disabled = SubResource("StyleBoxFlat_vivmo")
+theme_override_styles/focus = SubResource("StyleBoxFlat_2cqfq")
 script = ExtResource("5_w48qg")
 icon_button_size = 1
 icon_button_width = 1
@@ -578,15 +296,15 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 0
-theme_override_styles/panel = SubResource("StyleBoxFlat_come4")
+theme_override_styles/panel = SubResource("StyleBoxFlat_yaehf")
 script = ExtResource("6_onscreenkeyboard")
 use_m3_theme = true
-background = SubResource("StyleBoxFlat_come4")
-normal = SubResource("StyleBoxFlat_h8e4i")
-hover = SubResource("StyleBoxFlat_4lmeg")
-pressed = SubResource("StyleBoxFlat_0cp0l")
-special_keys = SubResource("StyleBoxFlat_d2t1y")
-focus = SubResource("StyleBoxFlat_gngh3")
+background = SubResource("StyleBoxFlat_yaehf")
+normal = SubResource("StyleBoxFlat_074og")
+hover = SubResource("StyleBoxFlat_cegan")
+pressed = SubResource("StyleBoxFlat_82xsv")
+special_keys = SubResource("StyleBoxFlat_getpj")
+focus = SubResource("StyleBoxFlat_ryguw")
 font_color_normal = Color(0.10980392, 0.105882354, 0.12156863, 1)
 font_color_hover = Color(0.10980392, 0.105882354, 0.12156863, 1)
 font_color_pressed = Color(0, 0, 0, 1)
