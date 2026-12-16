@@ -252,6 +252,16 @@ jobs:
       with:
         path: artifacts
 
+    - name: Sync publication base
+      if: needs.prepare.outputs.update_source == 'true'
+      run: |
+        set -euo pipefail
+        # Another run may have published binaries since this run started. Base the
+        # update on that commit now; rebasing new binaries onto it would conflict.
+        # Artifacts are untracked and survive this reset.
+        git fetch origin main
+        git reset --hard origin/main
+
     - name: Organize binaries
       run: |
         set -euo pipefail
@@ -292,9 +302,8 @@ jobs:
           git commit -m "Update argosy-sigil to ${SIGIL_SHA:0:12}" \
             -m "Rebuild the bundled Windows, Linux, and Android sigil binaries." \
             -m "[skip ci]"
-          # Do not force-push; publish only if the update rebases cleanly onto main.
-          git fetch origin main
-          git rebase origin/main
+          # Do not force-push. If main moved after Sync publication base, this
+          # fails safely rather than overwriting or rebasing binary artifacts.
           git push origin HEAD:main
         else
           git commit -m "Update sigil binaries"
