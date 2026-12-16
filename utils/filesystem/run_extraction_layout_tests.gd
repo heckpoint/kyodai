@@ -77,7 +77,7 @@ func _run_emulator_registry_tests() -> void:
 		_expect(data != null, "registry JSON parses: " + file_name)
 		if data != null:
 			_walk_emulator_registry(data, file_name)
-	_expect(_strip_registry_count == 11, "exactly eleven strip-enabled emulator configs migrated")
+	_expect(_strip_registry_count == 12, "exactly twelve strip-enabled emulator configs migrated")
 
 func _walk_emulator_registry(node, source_name: String) -> void:
 	if node is Dictionary:

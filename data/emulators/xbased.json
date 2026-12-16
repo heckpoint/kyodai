@@ -1,0 +1,125 @@
+{
+  "suspend_method": "suspend",
+  "meta": {
+	"id": "xbased",
+	"name": "xbased",
+	"platforms": [
+      "xbox"
+	],
+	"os": [
+	  "windows",
+      "linux"
+	]
+  },
+  "paths": {
+	"default_saves": {
+	  "_default": {
+		"directories": {},
+		"extensions": [],
+		"uses_folder_saves": false
+	  }
+	},
+	"default_firmware": {
+	  "_default": {
+		"directories": {}
+	  }
+	}
+  },
+  "resolution": {
+	"strategy": "none"
+  },
+  "launch": {
+	"platforms": {
+	  "windows": {
+		"type": "command",
+		"executable": "xbased.exe",
+		"template": [
+		  "{exe}",
+		  "{rom}",
+		  "update.check=0"
+		]
+	  },
+	  "linux": {
+		"type": "command",
+		"executable": "squashfs-root/AppRun",
+		"template": [
+		  "{exe}",
+		  "{rom}",
+		  "update.check=0"
+		],
+		"environment": {
+		  "XDG_CONFIG_HOME": "{emulator_dir}/.config",
+		  "XDG_DATA_HOME": "{emulator_dir}/.local/share",
+		  "XDG_CACHE_HOME": "{emulator_dir}/.cache"
+		}
+	  }
+	}
+  },
+  "install": [
+	{
+	  "step": "download_emulator",
+	  "platforms": {
+		"windows": {
+		  "action_type": "download_repo",
+		  "github_repo": "crazyriddler/xbased",
+		  "asset_pattern": "^xbased-[0-9.]+-windows-x64\\.zip$"
+		},
+		"linux": {
+		  "action_type": "download_repo",
+		  "github_repo": "crazyriddler/xbased",
+		  "asset_pattern": "^xbased-[0-9.]+-x86_64\\.AppImage$"
+		}
+	  }
+	},
+	{
+	  "step": "install_emulator",
+	  "platforms": {
+		"windows": {
+		  "action_type": "extract",
+		  "extract_to": ".",
+		  "strip_top_directory": true,
+		  "validate": {
+			"action_type": "file_exists",
+			"file": "xbased.exe"
+		  }
+		},
+		"linux": {
+		  "action_type": "move",
+		  "source_pattern": "xbased-*.AppImage",
+		  "destination": "xbased",
+		  "replace": true
+		}
+	  }
+	},
+	{
+	  "step": "chmod_executable",
+	  "platforms": {
+		"windows": {
+		  "action_type": "none"
+		},
+		"linux": {
+		  "action_type": "chmod",
+		  "file": "xbased",
+		  "mode": "+x"
+		}
+	  }
+	},
+	{
+	  "step": "extract_appimage",
+	  "platforms": {
+		"windows": {
+		  "action_type": "none"
+		},
+		"linux": {
+		  "action_type": "appimage_extract",
+		  "pattern": "xbased",
+		  "validate": {
+			"action_type": "files_exist",
+			"path": "squashfs-root",
+			"pattern": "AppRun"
+		  }
+		}
+	  }
+	}
+  ]
+}
