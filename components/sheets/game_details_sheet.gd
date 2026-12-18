@@ -211,6 +211,11 @@ func refresh_theme():
 	if is_node_ready():
 		_apply_content_scaling()
 		_apply_m3_control_styling()
+		if is_instance_valid(_add_screenshot_card):
+			var material := _add_screenshot_card.get_meta("sdf_background_material") as ShaderMaterial
+			if material:
+				material.set_shader_parameter("game_texture", _make_solid_color_texture(M3Theme.get_elevation_surface(5)))
+				_update_sdf_panel_geometry(_add_screenshot_card, material)
 		if _current_game:
 			_populate_metadata_chips(_current_game)
 
@@ -223,6 +228,10 @@ func refresh_scale() -> void:
 	if is_instance_valid(_palette_dots):
 		_palette_dots.refresh_scale()
 	_layout_metadata_row_overflow()
+	if is_instance_valid(_add_screenshot_card):
+		var material := _add_screenshot_card.get_meta("sdf_background_material") as ShaderMaterial
+		if material:
+			_update_sdf_panel_geometry(_add_screenshot_card, material)
 	super.refresh_scale()
 
 func _setup_tabs() -> void:
@@ -256,6 +265,9 @@ func _setup_tab_badges() -> void:
 	var bar := content_tabs.get_tab_bar()
 	if not bar:
 		return
+	if not Input.joy_connection_changed.is_connected(_on_joy_connection_changed):
+		Input.joy_connection_changed.connect(_on_joy_connection_changed)
+	_update_tab_badge_side_margin()
 	var badge_px := M3Units.dpi(TAB_BADGE_SIZE_DP)
 	if is_instance_valid(_tab_badge_prev) and is_instance_valid(_tab_badge_next):
 		# Re-entry via refresh_scale: rescale and reposition, don't duplicate.
@@ -323,13 +335,27 @@ func _apply_tab_badge_positions() -> void:
 	_tab_badge_prev.position = Vector2(bar.get_tab_rect(first).position.x - gap - badge_px, y)
 	_tab_badge_next.position = Vector2(bar.get_tab_rect(last).end.x + gap, y)
 
+func _exit_tree() -> void:
+	if Input.joy_connection_changed.is_connected(_on_joy_connection_changed):
+		Input.joy_connection_changed.disconnect(_on_joy_connection_changed)
+
+func _on_joy_connection_changed(_device: int, _connected: bool) -> void:
+	_update_tab_badge_side_margin()
+	_position_tab_badges.call_deferred()
+
+func _update_tab_badge_side_margin() -> void:
+	if not content_tabs:
+		return
+	var controller_connected := not Input.get_connected_joypads().is_empty()
+	var margin := M3Units.dpi(TAB_BADGE_SIZE_DP + TAB_BADGE_GAP_DP * 2.0) if controller_connected else 0
+	content_tabs.add_theme_constant_override("side_margin", margin)
+
 func _apply_m3_control_styling() -> void:
 	"""M3-style the native TabContainer and the sheet's scrollbars."""
 	if content_tabs:
 		M3Theme.style_tab_container(content_tabs)
-		# Reserve pockets at the tab strip's ends for the shoulder badges.
-		content_tabs.add_theme_constant_override(
-			"side_margin", M3Units.dpi(TAB_BADGE_SIZE_DP + TAB_BADGE_GAP_DP * 2.0))
+		# Reserve end pockets only while controller glyphs are actually useful.
+		_update_tab_badge_side_margin()
 	if is_instance_valid(related_scroll):
 		M3Theme.style_scrollbar(related_scroll.get_h_scroll_bar())
 	if is_instance_valid(screenshots_scroll):
@@ -405,7 +431,9 @@ func _build_files_card_style() -> StyleBoxFlat:
 	style.border_color = M3Theme.get_outline_variant()
 	style.set_border_width_all(maxi(1, M3Units.dpi(1.0)))
 	style.set_corner_radius_all(M3Units.dpi(M3Theme.RADIUS_LARGE))
-	style.anti_aliasing = true
+	M3Theme.configure_smooth_corners(style, M3Units.dpi(M3Theme.RADIUS_LARGE))
+	# Keep the outline smooth without the wide gray fringe at rounded corners.
+	style.anti_aliasing_size = 0.5
 	return style
 
 func _reparent_content() -> void:
@@ -1289,6 +1317,9 @@ func _add_screenshot_thumb(url: String, for_romm_id: int, at_position: int = -1)
 	var card := M3Card.new()
 	card.card_variant = M3Card.Variant.FILLED
 	card.enforce_min_height = false
+	card.show_background = false
+	card.text_content_visible = false
+	card.card_rounding_ratio = _get_shared_card_rounding()
 	card.custom_minimum_size = Vector2(height * 16.0 / 9.0, height)
 	card.media_aspect_ratio = 16.0 / 9.0
 	# No text band: the screenshot covers the whole card, aspect-covered by
@@ -1322,11 +1353,36 @@ func _on_screenshot_thumb_pressed(card: M3Card) -> void:
 		return
 	ScreenshotLightbox.show_image(texture, url, card)
 
+func _make_solid_color_texture(color: Color) -> ImageTexture:
+	var image := Image.create(2, 2, false, Image.FORMAT_RGBA8)
+	image.fill(color)
+	return ImageTexture.create_from_image(image)
+
+func _update_sdf_panel_geometry(card: M3Card, material: ShaderMaterial) -> void:
+	if not is_instance_valid(card) or not is_instance_valid(material):
+		return
+	var panel_size := card.size if card.size.x > 0.0 and card.size.y > 0.0 else card.custom_minimum_size
+	# The SDF panel fills the card, so focus geometry must use those same bounds
+	# even though there is no image media to size them automatically.
+	card._media_bounds = Rect2(Vector2.ZERO, panel_size)
+	material.set_shader_parameter("card_size", panel_size)
+	var radius := card.card_rounding_ratio * minf(panel_size.x, panel_size.y) / 2.0
+	material.set_shader_parameter("corner_radius_pixels", radius)
+
+func _make_sdf_panel_material(card: M3Card) -> ShaderMaterial:
+	var material := ShaderMaterial.new()
+	material.shader = load("res://addons/m3/shaders/card/rounded_media.gdshader")
+	material.set_shader_parameter("game_texture", _make_solid_color_texture(M3Theme.get_elevation_surface(5)))
+	_update_sdf_panel_geometry(card, material)
+	return material
+
 func _add_screenshot_upload_card() -> void:
 	var height := M3Units.dp(_screenshot_strip_height_dp())
 	var card := M3Card.new()
 	card.card_variant = M3Card.Variant.FILLED
 	card.enforce_min_height = false
+	card.show_background = false
+	card.card_rounding_ratio = _get_shared_card_rounding()
 	# Narrow strip: just an affordance, not a media tile.
 	card.custom_minimum_size = Vector2(M3Units.dp(72), height)
 	card.content_alignment = M3Card.ContentAlignment.CENTER
@@ -1336,8 +1392,26 @@ func _add_screenshot_upload_card() -> void:
 	card.focus_mode = Control.FOCUS_ALL
 	card.tooltip_text = "Upload a screenshot"
 	card.pressed.connect(_on_add_screenshot_pressed)
+
+	# Use the same SDF media edge as the thumbnails for a clean solid panel,
+	# rather than the native StyleBox background that produced the gray fringe.
+	var background := ColorRect.new()
+	background.name = "SdfBackground"
+	background.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	background.z_index = -1
+	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var material := _make_sdf_panel_material(card)
+	background.material = material
+	card.add_child(background)
+	card.move_child(background, 0)
+	card.set_meta("sdf_background_material", material)
+	card.resized.connect(_update_sdf_panel_geometry.bind(card, material))
+
 	screenshots_row.add_child(card)
 	screenshots_row.move_child(card, 0)
+	# Run after M3Card's deferred no-media layout pass, which would otherwise
+	# reset _media_bounds to zero and collapse the global focus ring.
+	_update_sdf_panel_geometry.call_deferred(card, material)
 	_add_screenshot_card = card
 
 ## User-uploaded screenshots aren't in the library-sync payload (SimpleRomSchema
@@ -1420,12 +1494,11 @@ func _upload_screenshot(path: String) -> void:
 # ==================== RELATED GAMES ====================
 
 const RELATED_CARD_WIDTH_DP := 120.0
-# Media is 3:4 (160dp tall at 120dp wide) plus the ~36dp caption-only text area.
-const RELATED_CARD_HEIGHT_DP := 120.0 / 0.75 + 36.0
 ## Smaller cards in the stacked-header tier so a full card fits the shorter
 ## tab content area instead of clipping mid-card.
 const RELATED_CARD_WIDTH_STACKED_DP := 96.0
-const RELATED_CARD_HEIGHT_STACKED_DP := 96.0 / 0.75 + 36.0
+const RELATED_CAPTION_HEIGHT_DP := 20.0
+const RELATED_CAPTION_GAP_DP := 4.0
 const RELATED_TYPE_LABELS := {
 	"dlc": "DLC",
 	"expansion": "Expansion",
@@ -1462,6 +1535,7 @@ func _populate_related_games(game: GameResource) -> void:
 		if igdb_id > 0:
 			igdb_ids.append(igdb_id)
 		titles.append(str(entry.get("name", "")))
+	_update_related_scroll_height()
 
 	# Related always lives in its own tab; reveal it now that cards exist.
 	related_section.visible = true
@@ -1507,21 +1581,73 @@ func _populate_related_games(game: GameResource) -> void:
 					owned_pos += 1
 	)
 
+func _get_shared_card_rounding() -> float:
+	var rounding := 0.12
+	var state = UIManager.card_settings_state if UIManager else null
+	if state:
+		rounding = state.get_corner_rounding()
+	elif DataManager:
+		var config_setting = DataManager.get_setting("card_effect_config")
+		if config_setting and config_setting.value is Dictionary:
+			var config: Dictionary = config_setting.value
+			rounding = float(config.get("card_rounding", config.get("art_rounding", config.get("corner_radius", 0.12))))
+	# Match GameCard's legacy absolute-pixel migration.
+	if rounding > 1.0:
+		rounding /= M3Units.dp(202.0)
+	return rounding
+
+func _update_related_scroll_height() -> void:
+	if not is_instance_valid(related_scroll):
+		return
+	var card_w := RELATED_CARD_WIDTH_STACKED_DP if _stacked_header else RELATED_CARD_WIDTH_DP
+	var content_h := card_w / 0.75 + RELATED_CAPTION_GAP_DP + RELATED_CAPTION_HEIGHT_DP
+	var bottom_margin := 0
+	var row_margin := related_row.get_parent() as MarginContainer
+	if row_margin:
+		bottom_margin = row_margin.get_theme_constant("margin_bottom")
+	var scrollbar_h := 0.0
+	var scrollbar := related_scroll.get_h_scroll_bar()
+	if scrollbar:
+		scrollbar_h = scrollbar.get_combined_minimum_size().y
+	# Keep the complete media + caption row visible, including the horizontal
+	# scrollbar, and let the outer tab scroll handle any remaining overflow.
+	related_scroll.custom_minimum_size.y = M3Units.dp(content_h) + bottom_margin + scrollbar_h
+
 func _add_related_card(entry: Dictionary) -> void:
+	var item := VBoxContainer.new()
+	item.add_theme_constant_override("separation", int(M3Units.dp(RELATED_CAPTION_GAP_DP)))
+	item.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var type_label: String = RELATED_TYPE_LABELS.get(str(entry.get("type", "")), str(entry.get("type", "")).capitalize())
+	item.set_meta("type_label", type_label)
+
 	var card := M3Card.new()
+	card.name = "Card"
 	card.card_variant = M3Card.Variant.FILLED
 	card.enforce_min_height = false
+	card.show_background = false
+	card.show_text_margin = false
+	card.text_content_visible = false
+	card.card_rounding_ratio = _get_shared_card_rounding()
 	var card_w := RELATED_CARD_WIDTH_STACKED_DP if _stacked_header else RELATED_CARD_WIDTH_DP
-	var card_h := RELATED_CARD_HEIGHT_STACKED_DP if _stacked_header else RELATED_CARD_HEIGHT_DP
-	card.custom_minimum_size = Vector2(M3Units.dp(card_w), M3Units.dp(card_h))
+	card.custom_minimum_size = Vector2(M3Units.dp(card_w), M3Units.dp(card_w / 0.75))
+	card.size = card.custom_minimum_size
 	card.media_aspect_ratio = 0.75  # IGDB covers are 3:4
-	# Caption-only cards: the type label stands in for the title.
-	var type_label: String = RELATED_TYPE_LABELS.get(str(entry.get("type", "")), str(entry.get("type", "")).capitalize())
-	card.supporting_text = type_label
-	card.set_meta("type_label", type_label)
 	card.clickable = false
 	card.focus_mode = Control.FOCUS_NONE
-	related_row.add_child(card)
+	item.add_child(card)
+
+	var caption := M3Label.new()
+	caption.name = "Caption"
+	caption.text = type_label
+	caption.label_style = M3Label.Style.BODY_SMALL
+	caption.use_on_surface_variant = true
+	caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	caption.max_lines_visible = 1
+	caption.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	caption.custom_minimum_size.y = M3Units.dp(RELATED_CAPTION_HEIGHT_DP)
+	caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	item.add_child(caption)
+	related_row.add_child(item)
 
 	var cover_url := str(entry.get("cover_url", ""))
 	if cover_url != "":
@@ -1532,13 +1658,15 @@ func _add_related_card(entry: Dictionary) -> void:
 				card.media_texture = texture
 		)
 
-func _mark_related_card_owned(card: Control, romm_id: int) -> void:
-	if not card is M3Card:
+func _mark_related_card_owned(item: Control, romm_id: int) -> void:
+	var card := item.get_node_or_null("Card") as M3Card
+	var caption := item.get_node_or_null("Caption") as M3Label
+	if not card or not caption:
 		return
-	var type_label := str(card.get_meta("type_label", ""))
-	card.supporting_text = (type_label + " · ") if type_label != "" else ""
-	card.supporting_text += "In Library"
-	card.bg_color_override = M3Theme.get_primary_container()
+	var type_label := str(item.get_meta("type_label", ""))
+	caption.text = (type_label + " · ") if type_label != "" else ""
+	caption.text += "In Library"
+	caption.add_theme_color_override("font_color", M3Theme.get_primary())
 	card.clickable = true
 	card.focus_mode = Control.FOCUS_ALL
 	card.pressed.connect(_on_related_card_pressed.bind(romm_id))

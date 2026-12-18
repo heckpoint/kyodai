@@ -25,6 +25,8 @@ extends Manager
 
 ## CanvasLayer-equivalent stacking layer for the ring canvas (max is 128).
 const CANVAS_LAYER: int = 128
+## Per-control opt-out for controls that use their own clipped focus visuals.
+const DISABLE_GLOBAL_RING_META: StringName = &"m3_disable_global_focus_ring"
 
 ## Fallback draw index when a grid card does not expose its own stacking
 ## geometry. M3Card supplies the focused position dynamically instead.
@@ -88,7 +90,7 @@ var stroke_width_dp: float = 3.0:
 		_on_config_changed()
 
 ## Outset between the control's reported rect and the ring.
-var offset_dp: float = 5.0:
+var offset_dp: float = 4.0:
 	set(value):
 		offset_dp = value
 		_on_config_changed()
@@ -341,7 +343,8 @@ func _on_gui_focus_changed(control: Control) -> void:
 	ui_focus_changed.emit(control)
 	_untrack_target()
 	if not enabled or control == null or not is_instance_valid(control) \
-			or not control.is_visible_in_tree() or not control.has_method("m3_get_focus_geometry"):
+			or not control.is_visible_in_tree() or not control.has_method("m3_get_focus_geometry") \
+			or control.get_meta(DISABLE_GLOBAL_RING_META, false):
 		_hide_ring()
 		return
 	# While the on-screen keyboard is open, key focus is shown by the keys'

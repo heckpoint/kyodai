@@ -268,6 +268,10 @@ func _add_category_button(id: String, label: String, icon: String, target: Conta
 		text_btn.pressed.connect(_on_category_selected.bind(id))
 		parent.add_child(text_btn)
 		btn = text_btn
+	# Use the local M3 focus border so it clips with the sidebar instead of the
+	# unclipped global focus ring.
+	btn.show_focus_border = true
+	btn.set_meta(FocusSubManager.DISABLE_GLOBAL_RING_META, true)
 	# Fixed pill height, top-stacked: the sidebar scrolls instead of compressing
 	# buttons when space is tight.
 	btn.custom_minimum_size.y = M3Units.dp(48)
@@ -444,9 +448,23 @@ func show_overlay() -> void:
 	_cancelled = false
 	_take_snapshot()
 	super.show_overlay()
+	if _anim_tween and _anim_tween.is_valid():
+		_anim_tween.finished.connect(_on_show_animation_finished, CONNECT_ONE_SHOT)
 	if _right_content and _right_content.has_method("on_view_show"):
 		_right_content.on_view_show()
 	_set_initial_focus()
+
+func _on_show_animation_finished() -> void:
+	if not visible or not is_inside_tree():
+		return
+	var focused := get_viewport().gui_get_focus_owner()
+	if focused == null or not is_ancestor_of(focused):
+		return
+	# The entrance scale can leave the global ring holding its opening geometry.
+	# Re-resolve once at the settled scale instead of grabbing focus again.
+	var focus_manager := FocusSubManager.get_instance()
+	if focus_manager:
+		focus_manager.refresh()
 
 func _set_initial_focus() -> void:
 	# Deferred one frame so layout settles and a select_category() issued right

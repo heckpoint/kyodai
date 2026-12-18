@@ -24,9 +24,9 @@ const BORDER_COLOR := Color.WHITE
 ## Center-crop factor applied before upload so the subject fills the circle.
 const CENTER_CROP := 0.70
 
-## Sources at or below this width are treated as pixel art and sampled with
-## nearest-neighbor filtering so they stay crisp; larger sources use linear.
-const PIXEL_ART_MAX_WIDTH := 128
+## Large sources are downsampled once with Lanczos instead of being minified by
+## the GPU every frame. Smaller sources keep their original resolution.
+const MAX_TEXTURE_SIZE := 256
 
 const DISC_SHADER := """shader_type canvas_item;
 
@@ -122,8 +122,10 @@ func set_avatar_image(image: Image) -> void:
 		clear_avatar()
 		return
 	var cropped := _center_crop(image)
+	if cropped.get_width() > MAX_TEXTURE_SIZE:
+		cropped.resize(MAX_TEXTURE_SIZE, MAX_TEXTURE_SIZE, Image.INTERPOLATE_LANCZOS)
+	cropped.generate_mipmaps()
 	_stack.set_game_texture(ImageTexture.create_from_image(cropped))
-	_pixel_art = cropped.get_width() <= PIXEL_ART_MAX_WIDTH
 	_reapply_texture_filter()
 	_stack.set_visible(true)
 	_fallback_icon.visible = false
@@ -141,20 +143,17 @@ func _notification(what: int) -> void:
 		_stack.free_rids()
 		_stack = null
 
-var _pixel_art: bool = false
-
 func _reapply_texture_filter() -> void:
 	var base_effect := _stack.get_effect("base") if _stack else null
 	if base_effect:
-		base_effect.set_texture_filter(
-			RenderingServer.CANVAS_ITEM_TEXTURE_FILTER_NEAREST if _pixel_art
-			else RenderingServer.CANVAS_ITEM_TEXTURE_FILTER_LINEAR)
+		base_effect.set_texture_filter(RenderingServer.CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS)
 
 func _center_crop(image: Image) -> Image:
 	var w := image.get_width()
 	var h := image.get_height()
-	var cw := int(w * CENTER_CROP)
-	var ch := int(h * CENTER_CROP)
-	if cw <= 0 or ch <= 0 or (cw == w and ch == h):
+	var side := int(minf(w, h) * CENTER_CROP)
+	if side <= 0 or (side == w and side == h):
 		return image
-	return image.get_region(Rect2i(int((w - cw) / 2.0), int((h - ch) / 2.0), cw, ch))
+	# Crop square before upload so the avatar's aspect is resolved by cover
+	# cropping rather than by stretching the texture into the circular bounds.
+	return image.get_region(Rect2i(int((w - side) / 2.0), int((h - side) / 2.0), side, side))

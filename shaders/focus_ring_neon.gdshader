@@ -1,6 +1,6 @@
 shader_type canvas_item;
-// Premultiplied emission keeps the colored core normally blended while the
-// zero-alpha halo remains additive without creating a gray fringe.
+// Premultiplied compositing keeps the colored core crisp while the translucent
+// halo avoids additive clipping and harsh white fringes on light backgrounds.
 render_mode unshaded, blend_premul_alpha;
 
 // Neon stroke around a rounded rectangle. Glow is a distance falloff from the
@@ -180,22 +180,28 @@ void fragment() {
 	// Cover the complete pixel footprint around the core. Narrower coverage
 	// leaves visible stair-stepping on small rounded corners.
 	float aa = max(fwidth(distance_to_border), 1.0);
-	float core = (1.0 - smoothstep(
+	float core_coverage = 1.0 - smoothstep(
 		max(stroke_width * 0.5 - aa, 0.0),
 		stroke_width * 0.5 + aa,
 		distance_to_border
-	)) * core_strength;
+	);
+	float core = core_coverage * core_strength;
 	float glow_distance = distance_to_border;
 	float falloff_width = max(glow_width, 0.001);
-	float halo = exp(-glow_distance / falloff_width);
+	// A Gaussian has a gentle onset at the core instead of the exponential's
+	// immediate full-strength shoulder, which read as a second hard ring.
+	float normalized_glow_distance = glow_distance / falloff_width;
+	float halo = exp(-0.5 * normalized_glow_distance * normalized_glow_distance);
 	// Preserve the large, soft tail. Feather it fully to zero before the draw
 	// quad boundary at 3x glow_width so the outer radius remains smooth.
 	float edge_fade = 1.0 - smoothstep(falloff_width * 1.5, falloff_width * 3.0, glow_distance);
-	halo *= edge_fade * glow_strength;
-	// Core alpha preserves destination coverage; halo RGB is emitted at zero
-	// alpha so it adds light without washing the colored core out.
+	// Keep the translucent halo restrained at the default intensity.
+	halo *= edge_fade * glow_strength * 0.5;
+	// Core alpha preserves destination coverage. Attenuate the halo by coverage
+	// even when core_strength is zero and the solid core is drawn separately,
+	// preventing a harsh shoulder around that core.
 	float core_alpha = core * neon_color.a;
-	float halo_alpha = (1.0 - core) * halo * neon_color.a;
+	float halo_alpha = (1.0 - core_coverage) * halo * neon_color.a;
 	if (core_alpha <= 0.0 && halo_alpha <= 0.0) {
 		discard;
 	}
@@ -204,5 +210,6 @@ void fragment() {
 		float perimeter_t = rounded_box_perimeter_t(point, half_size, radius);
 		local_color = sample_gradient(perimeter_t - gradient_phase);
 	}
-	COLOR = vec4(local_color * (core_alpha + halo_alpha), core_alpha);
+	float output_alpha = core_alpha + halo_alpha;
+	COLOR = vec4(local_color * output_alpha, output_alpha);
 }

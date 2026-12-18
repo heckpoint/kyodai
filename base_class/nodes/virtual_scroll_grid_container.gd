@@ -1079,8 +1079,7 @@ func _refresh_cached_settings() -> void:
 		return
 
 	var state = UIManager.card_settings_state
-	var idx = clampi(state.media_aspect_ratio, 0, _RATIO_LOOKUP.size() - 1)
-	_cached_media_aspect_ratio = _RATIO_LOOKUP[idx]
+	_cached_media_aspect_ratio = get_media_ratio_for_setting(state.media_aspect_ratio)
 	_cached_card_display_mode = clampi(state.get_effective_display_mode(), 0, 2)
 	_cached_content_alignment = clampi(state.content_alignment, 0, 2) as M3Card.ContentAlignment
 	_focus_centering_mode = clampi(state.focus_centering_mode, 0, 1)
@@ -1962,16 +1961,24 @@ func _get_media_aspect_ratio() -> float:
 func _get_card_display_mode() -> int:
 	return _cached_card_display_mode
 
-func _get_base_card_height_for_ratio(media_h: float) -> float:
-	"""Compute card height that guarantees M3Card's text area fits.
+static func get_media_ratio_for_setting(ratio_setting: int) -> float:
+	var idx := clampi(ratio_setting, 0, _RATIO_LOOKUP.size() - 1)
+	return _RATIO_LOOKUP[idx]
 
-	Delegates to M3Card.get_min_text_height_dp() so the threshold logic
-	lives in one place and never drifts out of sync."""
-	var card_h = media_h + 500.0  # start well above any threshold
+## Base vertical-card geometry shared by the live grid and Card Designer.
+## Keeping this here prevents the preview from drifting when ratio or display
+## settings change the media/text reservation.
+static func get_grid_base_card_size(media_ratio: float, display_mode: int) -> Vector2:
+	if media_ratio < 0.0:
+		return Vector2(BASE_CARD_WIDTH_DP, BASE_CARD_HEIGHT_DP)
+	var media_h := _MEDIA_BASE_WIDTH_DP / media_ratio
+	if display_mode == 2:
+		return Vector2(_MEDIA_BASE_WIDTH_DP, media_h)
+	var card_h := media_h + 500.0  # start well above any threshold
 	for i in range(3):
-		var text_h = M3Card.get_min_text_height_dp(card_h)
+		var text_h := M3Card.get_min_text_height_dp(card_h, true, _MEDIA_BASE_WIDTH_DP)
 		card_h = media_h + text_h
-	return card_h
+	return Vector2(_MEDIA_BASE_WIDTH_DP, card_h)
 
 func _get_content_alignment() -> M3Card.ContentAlignment:
 	return _cached_content_alignment
@@ -1993,12 +2000,7 @@ func _get_base_dimensions_for_mode() -> Vector2:
 	# Ratio mode
 	match view_mode:
 		ViewMode.GRID:
-			var media_h = _MEDIA_BASE_WIDTH_DP / ratio
-			if display_mode == 2:
-				# Media Only: no text area
-				return Vector2(_MEDIA_BASE_WIDTH_DP, media_h)
-			var card_h = _get_base_card_height_for_ratio(media_h)
-			return Vector2(_MEDIA_BASE_WIDTH_DP, card_h)
+			return get_grid_base_card_size(ratio, display_mode)
 		ViewMode.LIST:
 			# Horizontal layout: base height = media height
 			return Vector2(0.0, _MEDIA_BASE_WIDTH_DP / ratio)

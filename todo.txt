@@ -1,25 +1,24 @@
 #TODO.TXT
 
-xemu raw hdd save sync
 ship w music
 Docs: there is no docs/ folder and no AGENTS.md; todo.txt
 flex-grid sizes and card widgets (random, etc..)
 guides, hl2b, playtime in gui
-transform effect
 
 ## romm (prs):
 	-romm extract rom metadata & icons https://github.com/rommapp/romm/pull/5556
 	-netplay (emufii model) https://github.com/rommapp/romm/pull/5486 & https://github.com/rommapp/romm/issues/5489
-
-## configs
-	- user/identity profile resolver for emulator installs and saves
-		- 3ds, xenia, eden, vita, (cemu & ps2?)
+	-identity https://github.com/rommapp/romm/issues/6030
+		- add to emu installs & saves
 		- metadata tags for saves w/ emu user?
 		- identity packages in bios optional during install steps
 		- leaving 3ds in a weird spot. force pull user identity as bios
+		- finish xbox save sync (xemu & xbased)
+	
+## configs
 	- online compat database scan perhaps?
 	- dolphin: controller inis
-	- all: optional hotkeys, x graphics settings, confirm on exit, etc?
+	- all: optional hotkeys, graphics settings, confirm on exit, etc?
 	- installer: android - hakux,x1box, & azahar unskippable OOBE & bios selection (no drop bios)
 	- resolver: android - melonds private path, uneditable/readable pref file
 

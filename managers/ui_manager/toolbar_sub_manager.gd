@@ -60,6 +60,7 @@ func initialize(
 	_platform_indicator = _main_content_vbox.get_node_or_null("controlbar_background/PlatformIndicator")
 	_controlbar_left = _main_content_vbox.get_node_or_null("controlbar_background/controlbar_hbox/ControlBarLeft")
 	_controlbar_right = _main_content_vbox.get_node_or_null("controlbar_background/controlbar_hbox/ControlBarRight")
+	_update_zoom_icons()
 
 	# Match the avatar's trailing gap to the outer content margin without
 	# increasing the separations between the zoom controls themselves.
@@ -117,6 +118,9 @@ func connect_signals() -> void:
 	# so the slider cannot override the saved zoom during initial layout.
 	if _zoom_slider:
 		_zoom_slider.drag_ended.connect(_on_zoom_changed_finished)
+	if not Input.joy_connection_changed.is_connected(_on_joy_connection_changed):
+		Input.joy_connection_changed.connect(_on_joy_connection_changed)
+	_update_zoom_icons()
 
 	# Connect more-options button
 	if _more_button:
@@ -133,6 +137,22 @@ func connect_signals() -> void:
 	if _user_avatar and SystemManager.network:
 		SystemManager.network.network_status_changed.connect(_on_network_status_changed_for_avatar)
 		SystemManager.network.current_user_changed.connect(_on_current_user_changed)
+
+func _exit_tree() -> void:
+	if Input.joy_connection_changed.is_connected(_on_joy_connection_changed):
+		Input.joy_connection_changed.disconnect(_on_joy_connection_changed)
+
+func _on_joy_connection_changed(_device: int, _connected: bool) -> void:
+	_update_zoom_icons()
+
+func _update_zoom_icons() -> void:
+	if not _zoom_slider:
+		return
+	var controller_connected := not Input.get_connected_joypads().is_empty()
+	_zoom_slider.start_icon_font = "ControllerIcons" if controller_connected else "MaterialIcons"
+	_zoom_slider.end_icon_font = "ControllerIcons" if controller_connected else "MaterialIcons"
+	_zoom_slider.start_icon_name = "analog-r-left" if controller_connected else "magnify-minus-outline"
+	_zoom_slider.end_icon_name = "analog-r-right" if controller_connected else "magnify-plus-outline"
 
 func finish_startup_zoom_sync() -> void:
 	"""Mark startup zoom sync complete and connect the continuous value_changed
