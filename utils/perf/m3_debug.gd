@@ -13,6 +13,11 @@ static func geom(tag: String, text: String) -> void:
 		return
 	print("[Geom] %s: %s" % [tag, text])
 
+## Public preflight for callers whose diagnostics require layout measurement or
+## other non-trivial work. Use before evaluating expensive log arguments.
+static func is_enabled() -> bool:
+	return _is_enabled()
+
 static func _is_enabled() -> bool:
 	# Debug builds log by default; this check is thread-safe, unlike the
 	# scene-tree access below (geom can fire from DB worker threads).

@@ -12,6 +12,9 @@ var _media_container: MediaContainer = null
 
 var _current_image_task_id: int = -1
 var _loading_game_id: String = ""
+var _retry_count: int = 0
+var _load_generation: int = 0
+var _retry_pending: bool = false
 # True while a hero texture decode is in flight and no previous cover is on
 # screen; drives the effect stack's skeleton shimmer.
 var _is_loading: bool = false
@@ -53,8 +56,10 @@ func _load_effect_config():
 	_effect_stack.set_loading(_is_loading)
 
 func _notification(what: int) -> void:
+	if what == NOTIFICATION_ENTER_TREE and _retry_pending:
+		_schedule_retry(_loading_game_id, _load_generation)
 	# Update size when resized
-	if what == NOTIFICATION_RESIZED:
+	elif what == NOTIFICATION_RESIZED:
 		if _media_container and size.x > 0 and size.y > 0:
 			_media_container.bounds = Rect2(Vector2.ZERO, size)
 			if _effect_stack:
@@ -96,11 +101,16 @@ func _get_cache_path(game: GameResource) -> String:
 		return DataManager.get_cached_image_path(game.cover_url)
 	return ""
 
-func set_game(game: GameResource):
+func set_game(game: GameResource, is_retry: bool = false):
 	if game == _current_game:
 		return
+	if not is_retry:
+		_retry_count = 0
 
 	_current_game = game
+	_load_generation += 1
+	_retry_pending = false
+	var generation := _load_generation
 
 	if not game or not game.has_cover_art:
 		clear()
@@ -130,6 +140,7 @@ func set_game(game: GameResource):
 		MemorySubManager.cancel_image_task(_current_image_task_id)
 
 	_loading_game_id = game.id if game else ""
+	var loading_id := _loading_game_id
 
 	# Only shimmer when nothing is on screen yet; otherwise keep showing the
 	# previous cover until the new one is ready.
@@ -143,23 +154,50 @@ func set_game(game: GameResource):
 			CardMediaLoader._load_image_from_buffer(FSM.read_file_bytes(cache_path), MAX_HERO_TEXTURE_SIZE)
 		)
 
-	var callback_callable = func(image: Image):
+	var callback_callable = func(result: MemorySubManager.ImageTaskResult):
+		if generation != _load_generation:
+			return
 		_current_image_task_id = -1
 		if not is_instance_valid(self):
 			return
-		if not _current_game or _current_game.id != _loading_game_id:
+		if not _current_game or _current_game.id != loading_id:
+			return
+		if result.is_cancelled() or result.status == MemorySubManager.ImageTaskResult.Status.DROPPED:
+			_schedule_retry(loading_id, generation)
 			return
 
-		if image and not image.is_empty():
-			var tex = MemorySubManager.create_texture_from_image(image)
+		if result.is_success():
+			var tex = MemorySubManager.get_or_create_texture(MemorySubManager.cover_cache_key(cache_path, MAX_HERO_TEXTURE_SIZE), result.image)
 			if tex:
-				MemorySubManager.cache_texture(MemorySubManager.cover_cache_key(cache_path, MAX_HERO_TEXTURE_SIZE), tex)
+				_retry_count = 0
 				_set_texture(tex)
 				return
 
 		clear()
 
-	_current_image_task_id = MemorySubManager.queue_image_task(load_callable, callback_callable, true)
+	_current_image_task_id = MemorySubManager.queue_image_task(load_callable, callback_callable, true, MemorySubManager.cover_cache_key(cache_path, MAX_HERO_TEXTURE_SIZE))
+
+func _schedule_retry(loading_id: String, generation: int) -> void:
+	if generation != _load_generation:
+		return
+	if _retry_count >= 3:
+		_set_texture(_gray_texture)
+		return
+	if not is_inside_tree():
+		_retry_pending = true
+		return
+	_retry_pending = false
+	_retry_count += 1
+	var tree := get_tree()
+	if tree == null:
+		_retry_pending = true
+		return
+	await tree.create_timer(0.25 * _retry_count).timeout
+	if generation != _load_generation or not is_instance_valid(self) or not _current_game or _current_game.id != loading_id:
+		return
+	var game := _current_game
+	_current_game = null
+	set_game(game, true)
 
 func _set_texture(tex: Texture2D):
 	_is_loading = false
@@ -170,6 +208,9 @@ func _set_texture(tex: Texture2D):
 
 func clear():
 	_current_game = null
+	_load_generation += 1
+	_retry_pending = false
+	_retry_count = 0
 	if _current_image_task_id > 0 and SystemManager.memory:
 		MemorySubManager.cancel_image_task(_current_image_task_id)
 		_current_image_task_id = -1

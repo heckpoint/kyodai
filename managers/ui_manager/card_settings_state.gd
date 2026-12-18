@@ -186,9 +186,9 @@ func set_text_focused_only(value: bool) -> bool:
 	return true
 
 func set_media_aspect_ratio(value: int) -> bool:
-	print("[RatioDiag] state.set_media_aspect_ratio(%d) (current=%d)" % [value, media_aspect_ratio])
 	if media_aspect_ratio == value:
 		return false
+	M3Debug.geom("ratio", "state.set_media_aspect_ratio(%d) (current=%d)" % [value, media_aspect_ratio])
 	media_aspect_ratio = value
 	_mark(ChangeMask.MEDIA_SHAPE)
 	return true
@@ -236,21 +236,19 @@ func get_corner_rounding() -> float:
 		return 0.12
 	return float(rounding)
 
+# Shared read-only config views. EffectStack remains the defensive-copy
+# boundary, avoiding one deep duplicate per card per refresh.
 func get_base_effects() -> Array:
 	if card_effect_config.is_empty():
 		return []
 	var effects = card_effect_config.get("effects", [])
-	if effects is Array:
-		return effects.duplicate(true)
-	return []
+	return effects if effects is Array else []
 
 func get_focus_effects() -> Array:
 	if card_effect_config.is_empty():
 		return []
 	var effects = card_effect_config.get("focus_effects", [])
-	if effects is Array:
-		return effects.duplicate(true)
-	return []
+	return effects if effects is Array else []
 
 # ---------------------------------------------------------------------------
 # Sync from DataManager

@@ -1,7 +1,7 @@
 class_name AZLetterFlash
 extends Control
 
-## Grid-centered big-letter flash shown when the A-Z carousel swaps letters.
+## Viewport-centered big-letter flash shown when the A-Z carousel swaps letters.
 ## Quick pop-in, brief hold, fade-out. Pure overlay: mouse_filter IGNORE on
 ## every node so it never eats input or focus; hidden at rest.
 ##
@@ -22,13 +22,39 @@ var _label: M3Label
 var _tween: Tween = null
 
 
+func _enter_tree() -> void:
+	var viewport := get_viewport()
+	if viewport and not viewport.size_changed.is_connected(_sync_viewport_rect):
+		viewport.size_changed.connect(_sync_viewport_rect)
+	_sync_viewport_rect.call_deferred()
+
+func _exit_tree() -> void:
+	var viewport := get_viewport()
+	if viewport and viewport.size_changed.is_connected(_sync_viewport_rect):
+		viewport.size_changed.disconnect(_sync_viewport_rect)
+
 func _ready() -> void:
+	# Render full-bleed like GridVisualSync's top-level layer, but remain a
+	# scene child of the grid so view visibility and teardown still propagate.
+	top_level = true
+	z_as_relative = false
 	z_index = 20
 	visible = false
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	set_anchors_preset(Control.PRESET_TOP_LEFT)
 	_build()
 	_apply_letter_size()
+	_sync_viewport_rect()
+
+func _sync_viewport_rect() -> void:
+	var viewport := get_viewport()
+	if not viewport:
+		return
+	var rect := viewport.get_visible_rect()
+	position = rect.position
+	size = rect.size
+	if _center:
+		_center.pivot_offset = _center.size / 2.0
 
 
 func _build() -> void:

@@ -339,9 +339,8 @@ func _update_emulator_dropdown():
 	if _emulator_dropdown.item_selected.is_connected(_on_emulator_selected):
 		_emulator_dropdown.item_selected.disconnect(_on_emulator_selected)
 	
-	# clear() is shadowed by LineEdit.clear(), so use the M3OptionButton API.
-	_emulator_dropdown.clear_items()
 	_dropdown_entries.clear()
+	var dropdown_items: Array = []
 
 	# Compute the available standalone emulators and RetroArch cores.
 	var standalone_options: Array[Dictionary] = []
@@ -370,10 +369,10 @@ func _update_emulator_dropdown():
 	if registry_default_emulator != "":
 		var default_text = _get_default_entry_text(registry_default_emulator)
 		var auto_text = default_text + " (Auto)"
-		_emulator_dropdown.add_item(auto_text, 0)
+		dropdown_items.append({"text": auto_text, "id": 0})
 		_dropdown_entries.append({"type": "auto", "emulator_id": "", "core_id": ""})
 	else:
-		_emulator_dropdown.add_item("Not Configured", 0)
+		dropdown_items.append({"text": "Not Configured", "id": 0})
 		_dropdown_entries.append({"type": "auto", "emulator_id": "", "core_id": ""})
 
 	# Add non-default standalone emulators
@@ -384,7 +383,7 @@ func _update_emulator_dropdown():
 			continue
 		var emulator_name = RegistrySubManager.get_emulator_display_name(emulator, emulator_id)
 		var index = _dropdown_entries.size()
-		_emulator_dropdown.add_item(emulator_name, index)
+		dropdown_items.append({"text": emulator_name, "id": index})
 		_dropdown_entries.append({"type": "emulator", "emulator_id": emulator_id, "core_id": ""})
 		if emulator_id == selected_emulator:
 			selected_index = index
@@ -397,10 +396,12 @@ func _update_emulator_dropdown():
 			continue
 		var core_name = core.get("name", core_id)
 		var index = _dropdown_entries.size()
-		_emulator_dropdown.add_item("RetroArch - " + core_name, index)
+		dropdown_items.append({"text": "RetroArch - " + core_name, "id": index})
 		_dropdown_entries.append({"type": "core", "emulator_id": "retroarch", "core_id": core_id})
 		if selected_emulator == "retroarch" and selected_core_id == core_id:
 			selected_index = index
+
+	_emulator_dropdown.set_items(dropdown_items)
 
 	# If the current selection matches the default, treat it as Auto so the UI
 	# doesn't show a non-existent explicit entry.

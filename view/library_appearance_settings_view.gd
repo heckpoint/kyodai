@@ -169,13 +169,12 @@ func _refresh_preset_dropdown() -> void:
 	if not _preset_dropdown:
 		return
 	
-	_preset_dropdown.clear_items()
-	_preset_dropdown.add_item("New Theme...", 0)
-	
+	var items: Array = [{"text": "New Theme...", "id": 0}]
 	_current_presets = DataManager.list_presets()
 	for i in range(_current_presets.size()):
 		var preset = _current_presets[i]
-		_preset_dropdown.add_item(preset.get_display_name(), i + 1)
+		items.append({"text": preset.get_display_name(), "id": i + 1})
+	_preset_dropdown.set_items(items)
 	
 	_check_preset_match()
 

@@ -289,7 +289,7 @@ func _rebuild_effects_ui():
 func _populate_option_button() -> void:
 	if not _add_effect_button:
 		return
-	_add_effect_button.clear_items()
+	var items: Array = []
 	for dropdown_id in _effect_id_map.keys():
 		var effect_id = _effect_id_map[dropdown_id]
 		var display_name = _available_effects.get(effect_id, effect_id.replace("_", " ").capitalize())
@@ -301,7 +301,8 @@ func _populate_option_button() -> void:
 					break
 			if in_base:
 				display_name += " (shared type)"
-		_add_effect_button.add_item(display_name, dropdown_id)
+		items.append({"text": display_name, "id": dropdown_id})
+	_add_effect_button.set_items(items)
 	_sync_option_button()
 
 func _sync_option_button() -> void:
@@ -312,16 +313,18 @@ func _sync_option_button() -> void:
 		_add_effect_button.text = "Add Effect"
 		return
 	var effects = _current_config.get(config_key, [])
-	var active_ids: Array[String] = []
+	var active_ids: Dictionary = {}
 	for effect in effects:
 		var effect_id = effect.get("effect_id", "")
 		if effect_id:
-			active_ids.append(effect_id)
-	_add_effect_button.set_block_signals(true)
+			active_ids[effect_id] = true
+	var selected: Array[int] = []
 	for dropdown_id in _effect_id_map.keys():
 		var effect_id = _effect_id_map[dropdown_id]
-		if effect_id in active_ids:
-			_add_effect_button.select_option(dropdown_id)
+		if active_ids.has(effect_id):
+			selected.append(dropdown_id)
+	_add_effect_button.set_block_signals(true)
+	_add_effect_button.set_selected_indices(selected)
 	_add_effect_button.set_block_signals(false)
 	# Override auto-text so the button never appears blank when empty
 	var selected_count = _add_effect_button.get_selected_indices().size()

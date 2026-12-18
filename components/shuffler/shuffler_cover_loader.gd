@@ -39,12 +39,11 @@ static func request_cover(game: GameResource, max_size: int, apply: Callable) ->
 	DataManager.cover.note_cover_access(cache_path)
 	SystemManager.memory.queue_image_task(
 		func() -> Image:
-			return MemorySubManager.prepare_image_for_texture(CardMediaLoader._load_image_from_buffer(FSM.read_file_bytes(cache_path))),
-		func(image) -> void:
-			if not image or image.is_empty():
+			return MemorySubManager.prepare_image_for_texture(CardMediaLoader._load_image_from_buffer(FSM.read_file_bytes(cache_path), max_size)),
+		func(result: MemorySubManager.ImageTaskResult) -> void:
+			if not result.is_success():
 				return
-			var texture = SystemManager.memory.create_texture_from_image(image)
+			var texture = SystemManager.memory.get_or_create_texture(cache_key, result.image)
 			if texture:
-				SystemManager.memory.cache_texture(cache_key, texture)
 				apply.call(texture)
-	)
+	, false, MemorySubManager.cover_cache_key(cache_path, max_size))

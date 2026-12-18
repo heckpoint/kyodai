@@ -72,18 +72,17 @@ func _load_platforms() -> void:
 func _update_option_items() -> void:
 	if _option_button == null:
 		return
-	_option_button.clear_items()
 	var valid_count = 0
+	var items: Array = []
 	for i in range(_platforms.size()):
 		var platform = _platforms[i]
 		var slug = platform.get("slug", "")
 		var platform_name = platform.get("name", "")
 		var disabled = slug.is_empty() or _disabled_slugs.has(slug)
-		_option_button.add_item(platform_name, i)
-		if disabled:
-			_option_button.set_item_disabled(i, true)
-		else:
+		items.append({"text": platform_name, "id": i, "disabled": disabled})
+		if not disabled:
 			valid_count += 1
+	_option_button.set_items(items)
 
 	if valid_count == 0 and _platforms.size() > 0:
 		_option_button.placeholder_text = "All platforms already pinned"

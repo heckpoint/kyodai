@@ -5,6 +5,28 @@ class_name MemorySubManager
 const CoverTrace = preload("res://utils/cover_trace.gd")
 const COVER_TRACE_SNAPSHOT_INTERVAL_MS: int = 5000
 
+class ImageTaskResult:
+	enum Status { OK, CANCELLED, DROPPED, DECODE_FAILED }
+	var status: Status
+	# Most tasks produce an Image, but palette batch jobs produce an Array.
+	# Preserve that Variant payload instead of silently discarding non-images.
+	var payload: Variant = null
+	var image: Image:
+		get:
+			return payload if payload is Image else null
+
+	func _init(p_status: Status, p_payload: Variant = null) -> void:
+		status = p_status
+		payload = p_payload
+
+	func is_success() -> bool:
+		if status != Status.OK or payload == null:
+			return false
+		return not payload.is_empty() if payload is Image else true
+
+	func is_cancelled() -> bool:
+		return status == Status.CANCELLED
+
 # ============================================================================
 # THREAD MANAGEMENT (from thread_manager.gd)
 # ============================================================================
@@ -64,12 +86,18 @@ static func get_max_texture_cache_memory_bytes() -> int:
 static func _estimate_texture_memory(texture: Texture2D) -> int:
 	if texture == null:
 		return 0
-	return texture.get_width() * texture.get_height() * 4  # RGBA8 estimate
+	var bytes := texture.get_width() * texture.get_height() * 4  # RGBA8 estimate
+	if texture.has_mipmaps():
+		# A complete chain adds roughly one third to texture storage.
+		bytes = int(ceil(bytes * 4.0 / 3.0))
+	return bytes
 
 var _lp_callbacks: Array = []
 var _lp_callback_head: int = 0  # Unconsumed items start here; avoids O(n) re-slicing per frame
-var _lp_callback_mutex: Mutex
-const MAX_LP_CALLBACKS_PER_FRAME: int = 15
+var _hp_callbacks: Array = []
+var _hp_callback_head: int = 0
+var _lp_callback_mutex: Mutex  # Guards both image callback queues
+const MAX_IMAGE_CALLBACKS_PER_FRAME: int = 15
 ## Scroll-idle gate (Argosy/Playnite stale-decode policy): while the grid is
 ## scrolling fast, workers only pull HIGH-priority (visible) decodes so the
 ## thread pool's full throughput serves on-screen covers; buffer/low-priority
@@ -328,7 +356,8 @@ func get_cover_trace_snapshot() -> Dictionary:
 	_image_mutex.unlock()
 
 	_lp_callback_mutex.lock()
-	var callback_backlog := _lp_callbacks.size() - _lp_callback_head
+	var callback_backlog := _lp_callbacks.size() - _lp_callback_head \
+		+ _hp_callbacks.size() - _hp_callback_head
 	_lp_callback_mutex.unlock()
 
 	return {
@@ -474,8 +503,9 @@ func _process(delta):
 
 func _run_memory_frame_work(_delta):
 	_drain_mt_callbacks()
+	var high_priority_processed := _drain_hp_callbacks()
 	_process_batches()
-	_drain_lp_callbacks()
+	_drain_lp_callbacks(high_priority_processed)
 
 ## Startup cap for the main-thread completion drain: a burst (everything
 ## landing at once while the DB/sync wakes) must not monopolize a boot frame.
@@ -505,7 +535,42 @@ func _drain_mt_callbacks():
 		if item.callback.is_valid():
 			item.callback.callv(item.args)
 
-func _drain_lp_callbacks():
+func _drain_hp_callbacks() -> int:
+	_lp_callback_mutex.lock()
+	var backlog := _hp_callbacks.size() - _hp_callback_head
+	if backlog <= 0:
+		if not _hp_callbacks.is_empty():
+			_hp_callbacks.clear()
+			_hp_callback_head = 0
+		_lp_callback_mutex.unlock()
+		return 0
+
+	# Visible texture uploads are bounded by the same frame budget as low
+	# priority work, but drain first so they never wait behind prefetches.
+	var per_frame_cap := 6 if WarmupBudget.is_startup_mode() else MAX_IMAGE_CALLBACKS_PER_FRAME
+	var to_process := mini(backlog, per_frame_cap)
+	WarmupBudget.tag("img_upload_cbs")
+	var batch: Array = []
+	batch.resize(to_process)
+	for i in range(to_process):
+		batch[i] = _hp_callbacks[_hp_callback_head + i]
+	_hp_callback_head += to_process
+	if _hp_callback_head >= _hp_callbacks.size():
+		_hp_callbacks.clear()
+		_hp_callback_head = 0
+	elif _hp_callback_head >= 256 and _hp_callback_head * 2 >= _hp_callbacks.size():
+		_hp_callbacks = _hp_callbacks.slice(_hp_callback_head)
+		_hp_callback_head = 0
+	_lp_callback_mutex.unlock()
+
+	for item in batch:
+		if _callback_has_freed_capture(item.callback):
+			continue
+		if item.callback.is_valid():
+			item.callback.call(item.result)
+	return to_process
+
+func _drain_lp_callbacks(high_priority_processed: int = 0):
 	_lp_callback_mutex.lock()
 	var backlog := _lp_callbacks.size() - _lp_callback_head
 	if backlog <= 0:
@@ -517,8 +582,12 @@ func _drain_lp_callbacks():
 
 	# During the startup window, texture-upload callbacks share the frame with
 	# grid settle work; cap the drain so covers can't crowd out the first paint.
-	var per_frame_cap := 6 if WarmupBudget.is_startup_mode() else MAX_LP_CALLBACKS_PER_FRAME
+	var per_frame_cap := 6 if WarmupBudget.is_startup_mode() else MAX_IMAGE_CALLBACKS_PER_FRAME
+	per_frame_cap = maxi(0, per_frame_cap - high_priority_processed)
 	var to_process = mini(backlog, per_frame_cap)
+	if to_process <= 0:
+		_lp_callback_mutex.unlock()
+		return
 	WarmupBudget.tag("img_upload_cbs")
 	var batch: Array = []
 	batch.resize(to_process)
@@ -576,6 +645,15 @@ static func _db_worker():
 				_instance._mt_callbacks.append({"callback": task.callback, "args": [result]})
 				_instance._mt_callback_mutex.unlock()
 
+static func _enqueue_image_callback(callback: Callable, result: ImageTaskResult, high_priority: bool) -> void:
+	_instance._lp_callback_mutex.lock()
+	var entry := {"callback": callback, "result": result}
+	if high_priority:
+		_instance._hp_callbacks.append(entry)
+	else:
+		_instance._lp_callbacks.append(entry)
+	_instance._lp_callback_mutex.unlock()
+
 static func _image_worker():
 	var high_count = 0
 	var last_no_task_trace_ms := 0
@@ -614,7 +692,7 @@ static func _image_worker():
 			_instance._image_mutex.unlock()
 			for waiting in cancelled_waiters:
 				if waiting.callback.is_valid():
-					_instance.call_deferred("_execute_callback", waiting.callback, null)
+					_instance.call_deferred("_execute_callback", waiting.callback, ImageTaskResult.new(ImageTaskResult.Status.CANCELLED))
 			CoverTrace.event("decode", "cancelled_task_popped", {"task": task.id, "waiters": cancelled_waiters.size()})
 			continue
 
@@ -651,9 +729,10 @@ static func _image_worker():
 
 		_instance._image_mutex.lock()
 		_instance._image_tasks.erase(task.id)
-		# Collect any coalesced callbacks waiting on this dedup_key
+		# Only the current generation may consume waiters or clear the dedup
+		# ledger. A canceled old worker must not steal a replacement's callbacks.
 		var coalesced = []
-		if task.dedup_key != "":
+		if task.dedup_key != "" and int(_instance._dedup_task_ids.get(task.dedup_key, -1)) == task.id:
 			if _instance._inflight_image_callbacks.has(task.dedup_key):
 				coalesced = _instance._inflight_image_callbacks[task.dedup_key].duplicate()
 				_instance._inflight_image_callbacks.erase(task.dedup_key)
@@ -676,27 +755,19 @@ static func _image_worker():
 			"high": remaining_high,
 			"low": remaining_low,
 		})
+		var task_result := ImageTaskResult.new(
+			ImageTaskResult.Status.OK if result_ok else ImageTaskResult.Status.DECODE_FAILED,
+			result
+		)
 
 		if task.callback.is_valid() and not task.cancelled:
-			if task.high_priority:
-				# High priority: immediate callback
-				_instance.call_deferred("_execute_callback", task.callback, result)
-			else:
-				# Low priority: batch for smooth processing
-				_instance._lp_callback_mutex.lock()
-				_instance._lp_callbacks.append({"callback": task.callback, "result": result})
-				_instance._lp_callback_mutex.unlock()
+			_enqueue_image_callback(task.callback, task_result, task.high_priority)
 
-		# Fire coalesced callbacks with the same result
+		# Fire coalesced callbacks with the same result through the same budget.
 		for waiting in coalesced:
 			var cb = waiting.callback
 			if cb.is_valid():
-				if waiting.high_priority:
-					_instance.call_deferred("_execute_callback", cb, result)
-				else:
-					_instance._lp_callback_mutex.lock()
-					_instance._lp_callbacks.append({"callback": cb, "result": result})
-					_instance._lp_callback_mutex.unlock()
+				_enqueue_image_callback(cb, task_result, waiting.high_priority)
 
 static func _extraction_worker():
 	while not _instance._exit_flag:
@@ -889,7 +960,7 @@ static func queue_image_task(callable: Callable, callback: Callable = Callable()
 		_instance._image_mutex.unlock()
 		for waiting in orphaned:
 			if waiting.callback.is_valid():
-				_instance.call_deferred("_execute_callback", waiting.callback, null)
+				_instance.call_deferred("_execute_callback", waiting.callback, ImageTaskResult.new(ImageTaskResult.Status.DROPPED))
 		CoverTrace.event("decode", "dedup_stale_recovered", {
 			"cover": CoverTrace.trace_id(dedup_key),
 			"task": existing_id,
@@ -936,7 +1007,7 @@ static func queue_image_task(callable: Callable, callback: Callable = Callable()
 			var high := _instance._image_high_priority_queue.size()
 			var low := _instance._image_low_priority_queue.size()
 			_instance._image_mutex.unlock()
-			_instance.call_deferred("_execute_callback", callback, null)
+			_instance.call_deferred("_execute_callback", callback, ImageTaskResult.new(ImageTaskResult.Status.DROPPED))
 			CoverTrace.event("decode", "queue_full_drop", {
 				"cover": CoverTrace.trace_id(dedup_key),
 				"priority": "high" if high_priority else "low",
@@ -975,7 +1046,7 @@ static func queue_image_task(callable: Callable, callback: Callable = Callable()
 	var low_after := _instance._image_low_priority_queue.size()
 	_instance._image_mutex.unlock()
 	for evicted_cb in evicted_callbacks:
-		_instance.call_deferred("_execute_callback", evicted_cb, null)
+		_instance.call_deferred("_execute_callback", evicted_cb, ImageTaskResult.new(ImageTaskResult.Status.DROPPED))
 	_instance._image_semaphore.post()
 
 	if evicted_task > 0:
@@ -1032,7 +1103,7 @@ static func cancel_image_task(task_id: int) -> bool:
 		})
 		for waiting in coalesced:
 			if waiting.callback.is_valid():
-				_instance.call_deferred("_execute_callback", waiting.callback, null)
+				_instance.call_deferred("_execute_callback", waiting.callback, ImageTaskResult.new(ImageTaskResult.Status.CANCELLED))
 		return true
 
 	_instance._image_mutex.unlock()
@@ -1075,7 +1146,7 @@ static func clear_pending_image_tasks(fire_callbacks: bool = true) -> int:
 		CoverTrace.event("decode", "pending_tasks_cleared", {"count": drained_count, "callbacks": drained_callbacks.size()})
 	if fire_callbacks:
 		for cb in drained_callbacks:
-			_instance.call_deferred("_execute_callback", cb, null)
+			_instance.call_deferred("_execute_callback", cb, ImageTaskResult.new(ImageTaskResult.Status.DROPPED))
 	return drained_count
 
 ## Drain only the LOW-priority image queue: in-flight tasks and high-priority
@@ -1116,7 +1187,7 @@ static func clear_pending_low_priority_image_tasks(fire_callbacks: bool = true) 
 		CoverTrace.event("decode", "low_tasks_cleared", {"count": drained_count, "callbacks": drained_callbacks.size()})
 	if fire_callbacks:
 		for cb in drained_callbacks:
-			_instance.call_deferred("_execute_callback", cb, null)
+			_instance.call_deferred("_execute_callback", cb, ImageTaskResult.new(ImageTaskResult.Status.DROPPED))
 	return drained_count
 
 ## Low-priority decode gate, owner-refcounted. While ANY holder has the gate,
@@ -1296,7 +1367,8 @@ static func clear_texture_cache() -> void:
 		return
 	_instance._texture_cache_mutex.lock()
 	_instance._texture_cache.clear()
-	_instance._pinned_texture_keys.clear()
+	# Keep pin refcounts: visible cards retain their keys and will re-cache the
+	# texture on demand. Clearing the pins only breaks their eviction protection.
 	_instance._texture_cache_memory = 0
 	_instance._texture_cache_mutex.unlock()
 
@@ -1367,6 +1439,20 @@ static func create_texture_from_image(image: Image) -> Texture2D:
 
 	return ImageTexture.create_from_image(img)
 
+## Return the shared texture for a decoded image, creating and caching it only
+## on a miss. Main-thread completion callbacks use this to avoid duplicate GPU
+## uploads when prefetch and visible-card requests coalesce.
+static func get_or_create_texture(cache_key: String, image: Image) -> Texture2D:
+	if cache_key == "":
+		return null
+	var cached := get_cached_texture(cache_key)
+	if cached:
+		return cached
+	var texture := create_texture_from_image(image)
+	if texture:
+		cache_texture(cache_key, texture)
+	return texture
+
 static func queue_extraction_task(callable: Callable, callback: Callable = Callable()):
 	if _instance == null:
 		push_error("[SystemManager.memory] Not initialized - cannot queue extraction task")
@@ -1420,12 +1506,9 @@ static func queue_os_execute_task(callable: Callable, callback: Callable = Calla
 			callback.call_deferred(null)
 		return
 
-	_instance._os_execute_queue.append({
-		"callable": callable,
-		"callback": func(result):
-			if callback.is_valid():
-				queue_main_thread_callback(func(): callback.call(result))
-	})
+	# The worker already enqueues completions onto the main-thread callback
+	# queue; store the caller's callback directly instead of adding a second hop.
+	_instance._os_execute_queue.append({"callable": callable, "callback": callback})
 	_instance._os_execute_mutex.unlock()
 	_instance._os_execute_semaphore.post()
 
@@ -1450,9 +1533,7 @@ static func queue_os_execute(path: String, arguments: Array = [], callback: Call
 			var output: Array[String] = []
 			var exit_code := OS.execute(path, arguments, output, true)
 			return {"exit_code": exit_code, "output": output},
-		"callback": func(result):
-			if callback.is_valid():
-				queue_main_thread_callback(func(): callback.call(result))
+		"callback": callback
 	})
 	_instance._os_execute_mutex.unlock()
 	_instance._os_execute_semaphore.post()
@@ -1616,6 +1697,8 @@ static func shutdown():
 	_instance._lp_callback_mutex.lock()
 	_instance._lp_callbacks.clear()
 	_instance._lp_callback_head = 0
+	_instance._hp_callbacks.clear()
+	_instance._hp_callback_head = 0
 	_instance._lp_callback_mutex.unlock()
 
 	# Wake all threads so they can observe the exit flag and terminate.

@@ -404,14 +404,15 @@ func batch_recycle_from_start(count: int) -> void:
 	if count <= 0 or count > cards.size():
 		return
 
-	# Release focus once if any card being recycled (or a descendant) owns it.
+	# Use the grid focus controller so both viewport focus and the UI focus lock
+	# are released, including when the card itself (not a descendant) owns focus.
 	var viewport := _grid.get_viewport()
 	var focused = viewport.gui_get_focus_owner() if is_instance_valid(viewport) else null
 	if focused:
 		for i in range(count):
 			var card = cards[i]
-			if is_instance_valid(card) and card.is_ancestor_of(focused):
-				viewport.gui_release_focus()
+			if is_instance_valid(card) and (focused == card or card.is_ancestor_of(focused)):
+				_grid._focus.release_focus_if_inside(card)
 				break
 
 	# Recycle in-place to avoid array allocation from slice().

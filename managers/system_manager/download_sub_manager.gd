@@ -197,7 +197,10 @@ class ChunkedDownloadInfo:
 	var watchdog_timer: Timer = null
 	var watchdog_last_total_bytes: int = 0
 	var watchdog_last_progress_time_ms: int = 0
-	var batch_id: int = -1  # DownloadBatch ID for cancelling queued chunk tasks
+	var active_batch_ids: Dictionary = {}  # All outstanding one-chunk worker batches
+	var pending_chunk_items: Array = []
+	var next_chunk_index: int = 0
+	var chunks_in_flight: int = 0
 	# Flush mode (Android): each completed chunk temp file is written directly
 	# into the destination at its byte offset by the native plugin, so no
 	# end-of-download full-file copy is needed.
@@ -548,7 +551,6 @@ var _download_connection_pools: Dictionary = {}  # item_id -> Array[HTTPClient] 
 var _connection_pool_mutex: Mutex = Mutex.new()
 
 # Concurrency limiter for chunked downloads (per download)
-var _chunk_concurrency_semaphores: Dictionary = {}  # item_id -> Semaphore
 
 # Track per-thread chunk completion times for debugging connection reuse
 var _thread_chunk_finish_times: Dictionary = {}  # "item_id_thread_index" -> finish_time_msec
@@ -569,7 +571,7 @@ func _get_image_active_count() -> int:
 
 func _get_image_pending_count() -> int:
 	_pending_image_downloads_mutex.lock()
-	var count = _pending_image_downloads.size()
+	var count := _pending_image_count_locked()
 	_pending_image_downloads_mutex.unlock()
 	return count
 
@@ -1159,6 +1161,8 @@ func cancel(item_id: String) -> bool:
 			item.notification_id = -1
 		# Clean up chunked download resources if this was a chunked download
 		_cleanup_chunked_download(item_id)
+		_cleanup_download_tracking(item_id)
+		_stop_foreground_service()
 		queue_changed.emit()
 		download_completed.emit(item_id, false, "Cancelled")
 		_active_items.erase(item_id)
@@ -1391,8 +1395,15 @@ func _start_download(item: QueueItem):
 	)
 
 	if item.download_info.is_empty():
+		# http_download_file can complete synchronously on startup errors. Its
+		# callback already owns cleanup and may have started a replacement.
+		if not _active_items.has(item.id):
+			return
 		item.status = "failed"
 		item.error_message = "Failed to start download"
+		_cleanup_chunked_download(item.id)
+		_cleanup_download_tracking(item.id)
+		_stop_foreground_service()
 		download_completed.emit(item.id, false, item.error_message)
 		_active_items.erase(item.id)
 		queue_changed.emit()
@@ -1404,6 +1415,9 @@ func _start_download(item: QueueItem):
 	if item.http_request == null:
 		item.status = "failed"
 		item.error_message = "Failed to start download"
+		_cleanup_chunked_download(item.id)
+		_cleanup_download_tracking(item.id)
+		_stop_foreground_service()
 		download_completed.emit(item.id, false, item.error_message)
 		_active_items.erase(item.id)
 		queue_changed.emit()
@@ -1440,10 +1454,14 @@ func _create_connection(url_parts: Dictionary) -> HTTPClient:
 		push_error("[SystemManager.download] Failed to connect to host: " + url_parts.host + " error: " + str(err))
 		return null
 
-	# Wait for connection to establish
+	# Wait for connection to establish, but never park a worker indefinitely.
+	var deadline_ms := Time.get_ticks_msec() + 10000
 	while http.get_status() == HTTPClient.STATUS_CONNECTING or http.get_status() == HTTPClient.STATUS_RESOLVING:
+		if Time.get_ticks_msec() >= deadline_ms:
+			push_error("[SystemManager.download] Connection timed out: " + url_parts.host)
+			return null
 		http.poll()
-		OS.delay_usec(100)
+		OS.delay_msec(5)
 
 	if http.get_status() != HTTPClient.STATUS_CONNECTED:
 		push_error("[SystemManager.download] Failed to connect, status: " + str(http.get_status()))
@@ -1691,12 +1709,7 @@ func _start_chunked_download(item: QueueItem, headers: Array):
 			if chunk.completed and not chunk.flushed and FSM.file_exists(chunk.temp_path):
 				_flush_chunk_async(item.id, chunk.index)
 
-	# Initialize per-download concurrency semaphore and connection pool
-	var chunk_sem = Semaphore.new()
-	for _i in range(concurrency):
-		chunk_sem.post()
-	_chunk_concurrency_semaphores[item.id] = chunk_sem
-
+	# Initialize per-download connection pool
 	var connection_pool: Array[HTTPClient] = []
 	connection_pool.resize(concurrency)
 	_connection_pool_mutex.lock()
@@ -1712,8 +1725,8 @@ func _start_chunked_download(item: QueueItem, headers: Array):
 		_on_all_chunks_complete(item.id, headers, {})
 		return
 
-	# Queue only pending chunks to the download thread pool
-	# The semaphore ensures at most `concurrency` chunks are active at once
+	# Queue only pending chunks. Each completion schedules the next one, so
+	# download workers never sleep on a per-item semaphore and starve other items.
 	var chunk_items = []
 	for i in range(num_chunks):
 		if chunked_info.chunks[i].completed:
@@ -1735,6 +1748,8 @@ func _start_chunked_download(item: QueueItem, headers: Array):
 			"headers": headers,
 			"thread_index": thread_index
 		})
+	chunked_info.pending_chunk_items = chunk_items
+	chunked_info.next_chunk_index = 0
 
 	if DEBUG_LOG: print("[SystemManager.download] Queuing " + str(chunk_items.size()) + " pending chunks to thread pool for: " + item.name)
 
@@ -1744,22 +1759,53 @@ func _start_chunked_download(item: QueueItem, headers: Array):
 	# Workers record byte counts under a mutex; this timer emits throttled progress.
 	_start_chunked_progress_timer(item.id)
 
-	# Use SystemManager.memory's download thread pool
-	chunked_info.batch_id = await SystemManager.memory.queue_parallel_downloads(
-		chunk_items,
-		func(chunk_data, _index):
-			chunk_sem.wait()
-			var result = _download_chunk_on_thread(chunk_data)
-			chunk_sem.post()
-			return result,
-		func(_completed, _total, batch_index, result):
-			var chunk_index = result.get("chunk_index", batch_index) if result is Dictionary else batch_index
-			_update_chunk_download_progress(item.id, chunk_index, result),
-		func(_results):
-			_on_all_chunks_complete(item.id, headers, _results)
-	)
+	for i in range(mini(concurrency, chunk_items.size())):
+		await _queue_next_chunk(item.id)
 
 	# Progress is emitted by the progress timer polling worker-recorded byte counts
+
+func _queue_next_chunk(item_id: String) -> void:
+	if not _chunked_downloads.has(item_id):
+		return
+	var chunked_info = _chunked_downloads[item_id]
+	var concurrency: int = chunked_info.concurrency if chunked_info.concurrency > 0 else _get_max_chunk_concurrency()
+	if chunked_info.chunks_in_flight >= concurrency:
+		return
+	if chunked_info.next_chunk_index >= chunked_info.pending_chunk_items.size():
+		return
+	var chunk_data: Dictionary = chunked_info.pending_chunk_items[chunked_info.next_chunk_index]
+	chunked_info.next_chunk_index += 1
+	chunked_info.chunks_in_flight += 1
+	var batch_slot := {"id": -1, "completed": false}
+	var queued_batch_id: int = await SystemManager.memory.queue_parallel_downloads(
+		[chunk_data],
+		func(data, _index):
+			return _download_chunk_on_thread(data),
+		func(_completed, _total, batch_index, result):
+			var chunk_index = result.get("chunk_index", batch_index) if result is Dictionary else batch_index
+			_update_chunk_download_progress(item_id, chunk_index, result),
+		func(results):
+			if not _chunked_downloads.has(item_id):
+				return
+			var info = _chunked_downloads[item_id]
+			if batch_slot.id >= 0:
+				info.active_batch_ids.erase(batch_slot.id)
+			else:
+				batch_slot.completed = true
+			info.chunks_in_flight = maxi(0, info.chunks_in_flight - 1)
+			# Schedule after releasing this slot so per-item concurrency is never
+			# exceeded, including while the global queue applies backpressure.
+			_queue_next_chunk(item_id)
+			if info.chunks_in_flight == 0 and info.next_chunk_index >= info.pending_chunk_items.size():
+				_on_all_chunks_complete(item_id, info.headers, results)
+	)
+	batch_slot.id = queued_batch_id
+	if not _chunked_downloads.has(item_id):
+		if queued_batch_id >= 0:
+			SystemManager.memory.cancel_download_batch(queued_batch_id)
+		return
+	if queued_batch_id >= 0 and not batch_slot.completed:
+		_chunked_downloads[item_id].active_batch_ids[queued_batch_id] = true
 
 func _is_chunk_work_cancelled(item_id: String) -> bool:
 	"""True when the app is shutting down or the chunked download was cleaned up (cancelled)."""
@@ -1792,6 +1838,10 @@ func _download_chunk_on_thread(chunk_data: Dictionary) -> Dictionary:
 		"should_delete_partial": false,
 		"error": ""
 	}
+
+	if _is_chunk_work_cancelled(item_id):
+		result.error = "Cancelled"
+		return result
 
 	var expected_chunk_size = end_byte - original_start_byte + 1
 	var chunk_start_time = Time.get_ticks_msec()
@@ -2273,7 +2323,8 @@ func _update_chunk_download_progress(item_id: String, chunk_index: int, result: 
 	# rapid writes to avoid disk I/O throttling fast downloads.
 	_save_download_state(chunked_info)
 
-	# Update overall progress based on actual bytes
+	# Update overall progress based on actual bytes. The batch completion callback
+	# releases its in-flight slot before scheduling the next chunk.
 	_poll_chunk_progress(item_id)
 
 ## Called when all chunks have been processed by the thread pool
@@ -2396,7 +2447,6 @@ func _handle_failed_chunks_thread_pool(item_id: String, headers: Array):
 		if DEBUG_LOG: print("[SystemManager.download] Retrying " + str(failed_chunks.size()) + " failed chunks for: " + item.name)
 
 		var concurrency = chunked_info.concurrency if chunked_info.concurrency > 0 else _get_max_chunk_concurrency()
-		var chunk_sem = _chunk_concurrency_semaphores.get(item_id)
 
 		# Apply exponential backoff to each failed chunk and compute the longest delay
 		var max_delay = 0.0
@@ -2442,22 +2492,12 @@ func _handle_failed_chunks_thread_pool(item_id: String, headers: Array):
 				"thread_index": chunk.index % concurrency
 			})
 
-		# Queue retry via thread pool
-		chunked_info.batch_id = await SystemManager.memory.queue_parallel_downloads(
-			retry_items,
-			func(chunk_data, _index):
-				if chunk_sem != null:
-					chunk_sem.wait()
-				var result = _download_chunk_on_thread(chunk_data)
-				if chunk_sem != null:
-					chunk_sem.post()
-				return result,
-			func(_completed, _total, batch_index, result):
-				var chunk_index = result.get("chunk_index", batch_index) if result is Dictionary else batch_index
-				_update_chunk_download_progress(item_id, chunk_index, result),
-			func(results):
-				_on_all_chunks_complete(item_id, headers, results)
-		)
+		# Queue retries through the same completion-scheduled path.
+		chunked_info.pending_chunk_items = retry_items
+		chunked_info.next_chunk_index = 0
+		chunked_info.chunks_in_flight = 0
+		for i in range(mini(concurrency, retry_items.size())):
+			await _queue_next_chunk(item_id)
 	else:
 		# No more retries available
 		if CHUNK_FALLBACK_TO_SINGLE_STREAM:
@@ -3317,10 +3357,10 @@ func _cleanup_chunked_download(item_id: String):
 	_stop_chunked_progress_timer(item_id)
 	_stop_chunked_watchdog_timer(item_id)
 
-	# Cancel any queued chunk tasks in the thread pool
-	if chunked_info.batch_id != -1:
-		SystemManager.memory.cancel_download_batch(chunked_info.batch_id)
-		chunked_info.batch_id = -1
+	# Cancel every outstanding chunk batch, not just the most recently queued.
+	for active_batch_id in chunked_info.active_batch_ids.keys():
+		SystemManager.memory.cancel_download_batch(active_batch_id)
+	chunked_info.active_batch_ids.clear()
 
 	# Clean up temp chunk files
 	for chunk in chunked_info.chunks:
@@ -3340,9 +3380,6 @@ func _cleanup_chunked_download(item_id: String):
 				http.close()
 		_download_connection_pools.erase(item_id)
 	_connection_pool_mutex.unlock()
-
-	# Remove concurrency semaphore
-	_chunk_concurrency_semaphores.erase(item_id)
 
 	# Remove state-file coalescing bookkeeping
 	_state_file_dirty.erase(item_id)
@@ -3684,9 +3721,11 @@ const IMAGE_REQUEST_STALL_TRACE_MS: int = 60000
 ## Result passed to image download callbacks. DROPPED means the request never
 ## reached the network (queue-full backpressure or a teleport pruning stale
 ## work) - callers must NOT treat it as a content failure (no retry TTLs).
-enum ImageResult { OK, FAILED, DROPPED }
+enum ImageResult { OK, FAILED, DROPPED, CANCELLED }
 var _active_image_download_count: int = 0
 var _pending_image_downloads: Array = []
+var _pending_image_download_head: int = 0
+var _pending_image_downloads_by_url: Dictionary = {}  # url -> queued item
 var _pending_image_downloads_mutex: Mutex = Mutex.new()
 var _image_request_serial: int = 0
 
@@ -3703,9 +3742,30 @@ func _next_image_request_id() -> int:
 	_image_request_serial += 1
 	return _image_request_serial
 
-func _make_active_image_state(callback: Callable, request_id: int, enqueued_ms: int, started_ms: int) -> Dictionary:
+func _pending_image_count_locked() -> int:
+	return maxi(0, _pending_image_downloads.size() - _pending_image_download_head)
+
+func _compact_pending_image_downloads_locked() -> void:
+	if _pending_image_download_head >= _pending_image_downloads.size():
+		_pending_image_downloads.clear()
+		_pending_image_download_head = 0
+	elif _pending_image_download_head >= 64 and _pending_image_download_head * 2 >= _pending_image_downloads.size():
+		_pending_image_downloads = _pending_image_downloads.slice(_pending_image_download_head)
+		_pending_image_download_head = 0
+
+func _pop_pending_image_download_locked() -> Dictionary:
+	if _pending_image_count_locked() <= 0:
+		return {}
+	var item: Dictionary = _pending_image_downloads[_pending_image_download_head]
+	_pending_image_downloads[_pending_image_download_head] = null
+	_pending_image_download_head += 1
+	_pending_image_downloads_by_url.erase(item.url)
+	_compact_pending_image_downloads_locked()
+	return item
+
+func _make_active_image_state(callbacks: Array, request_id: int, enqueued_ms: int, started_ms: int) -> Dictionary:
 	return {
-		"callbacks": [callback],
+		"callbacks": callbacks,
 		"completed": false,
 		"success": false,
 		"trace_request_id": request_id,
@@ -3720,7 +3780,7 @@ func get_cover_trace_snapshot(now_ms: int = 0) -> Dictionary:
 		now_ms = Time.get_ticks_msec()
 	_pending_image_downloads_mutex.lock()
 	var active_entries := _active_image_downloads.size()
-	var pending := _pending_image_downloads.size()
+	var pending := _pending_image_count_locked()
 	var pending_high := 0
 	var active_callbacks := 0
 	var oldest_active := 0
@@ -3736,7 +3796,8 @@ func get_cover_trace_snapshot(now_ms: int = 0) -> Dictionary:
 		if age >= IMAGE_REQUEST_STALL_TRACE_MS:
 			stalled += 1
 			stalled_ids.append(int(state.get("trace_request_id", 0)))
-	for item in _pending_image_downloads:
+	for i in range(_pending_image_download_head, _pending_image_downloads.size()):
+		var item: Dictionary = _pending_image_downloads[i]
 		if item.get("high_priority", false):
 			pending_high += 1
 		var enqueued := int(item.get("trace_enqueued_ms", now_ms))
@@ -3782,6 +3843,33 @@ func download_image(url: String, cache_path: String, callback: Callable, high_pr
 	_pending_image_downloads_mutex.lock()
 	var request_id := _next_image_request_id()
 
+	# Coalesce while still queued, not only after the HTTP request starts.
+	if _pending_image_downloads_by_url.has(url):
+		var queued_item: Dictionary = _pending_image_downloads_by_url[url]
+		queued_item.callbacks.append(callback)
+		queued_item.bulk = queued_item.get("bulk", false) or bulk
+		if high_priority and not queued_item.get("high_priority", false):
+			# Promote both the item and its FIFO tier position for a visible waiter.
+			var old_index := _pending_image_downloads.find(queued_item, _pending_image_download_head)
+			if old_index >= _pending_image_download_head:
+				_pending_image_downloads.remove_at(old_index)
+			queued_item.high_priority = true
+			var insert_index := _pending_image_download_head
+			for i in range(_pending_image_download_head, _pending_image_downloads.size()):
+				if _pending_image_downloads[i].get("high_priority", false):
+					insert_index = i + 1
+			_pending_image_downloads.insert(insert_index, queued_item)
+		var queued_waiters: int = queued_item.callbacks.size()
+		_pending_image_downloads_mutex.unlock()
+		CoverTrace.event("network", "pending_dedup_waiter", {
+			"cover": CoverTrace.trace_id(url),
+			"request": request_id,
+			"active_request": int(queued_item.get("trace_request_id", 0)),
+			"waiters": queued_waiters,
+			"priority": "high" if high_priority else "low",
+		})
+		return true
+
 	# Check if already downloading (deduplication)
 	if _active_image_downloads.has(url):
 		var state = _active_image_downloads[url]
@@ -3807,19 +3895,20 @@ func download_image(url: String, cache_path: String, callback: Callable, high_pr
 	# Throttle: queue if too many downloads are in flight.
 	if _active_image_download_count >= MAX_CONCURRENT_IMAGE_DOWNLOADS:
 		var throttled_active := _active_image_download_count
-		var throttled_pending := _pending_image_downloads.size()
-		if _pending_image_downloads.size() >= MAX_PENDING_IMAGE_DOWNLOADS:
+		var throttled_pending := _pending_image_count_locked()
+		if throttled_pending >= MAX_PENDING_IMAGE_DOWNLOADS:
 			if high_priority:
 				# Make room by evicting the oldest low-priority item (tail).
 				var evicted_idx := -1
-				for i in range(_pending_image_downloads.size() - 1, -1, -1):
+				for i in range(_pending_image_downloads.size() - 1, _pending_image_download_head - 1, -1):
 					if not _pending_image_downloads[i].get("high_priority", false):
 						evicted_idx = i
 						break
 				if evicted_idx >= 0:
 					var evicted = _pending_image_downloads[evicted_idx]
 					_pending_image_downloads.remove_at(evicted_idx)
-					var pending_after := _pending_image_downloads.size()
+					_pending_image_downloads_by_url.erase(evicted.url)
+					var pending_after := _pending_image_count_locked()
 					_pending_image_downloads_mutex.unlock()
 					_log_image_drop(evicted.url)
 					CoverTrace.event("network", "pending_evicted", {
@@ -3829,8 +3918,9 @@ func download_image(url: String, cache_path: String, callback: Callable, high_pr
 						"active": throttled_active,
 						"pending": pending_after,
 					})
-					if evicted.callback.is_valid():
-						evicted.callback.call(ImageResult.DROPPED)
+					for evicted_callback in evicted.callbacks:
+						if evicted_callback.is_valid():
+							evicted_callback.call(ImageResult.DROPPED)
 					# Retry now that a slot freed up.
 					return download_image(url, cache_path, callback, high_priority, bulk)
 				_pending_image_downloads_mutex.unlock()
@@ -3849,22 +3939,23 @@ func download_image(url: String, cache_path: String, callback: Callable, high_pr
 		var item = {
 			"url": url,
 			"cache_path": cache_path,
-			"callback": callback,
+			"callbacks": [callback],
 			"high_priority": high_priority,
 			"bulk": bulk,
 			"trace_request_id": request_id,
 			"trace_enqueued_ms": now_ms,
 		}
 		if high_priority:
-			# Insert after the last queued high-priority item
-			var insert_idx = 0
-			for i in range(_pending_image_downloads.size()):
+			# Insert after the last queued high-priority item.
+			var insert_idx := _pending_image_download_head
+			for i in range(_pending_image_download_head, _pending_image_downloads.size()):
 				if _pending_image_downloads[i].get("high_priority", false):
 					insert_idx = i + 1
 			_pending_image_downloads.insert(insert_idx, item)
 		else:
 			_pending_image_downloads.append(item)
-		var pending_after := _pending_image_downloads.size()
+		_pending_image_downloads_by_url[url] = item
+		var pending_after := _pending_image_count_locked()
 		_pending_image_downloads_mutex.unlock()
 		CoverTrace.event("network", "request_queued", {
 			"cover": CoverTrace.trace_id(url),
@@ -3877,9 +3968,9 @@ func download_image(url: String, cache_path: String, callback: Callable, high_pr
 		return true
 
 	_active_image_download_count += 1
-	_active_image_downloads[url] = _make_active_image_state(callback, request_id, now_ms, now_ms)
+	_active_image_downloads[url] = _make_active_image_state([callback], request_id, now_ms, now_ms)
 	var active_after := _active_image_download_count
-	var pending_after_start := _pending_image_downloads.size()
+	var pending_after_start := _pending_image_count_locked()
 	_pending_image_downloads_mutex.unlock()
 	CoverTrace.event("network", "request_start", {
 		"cover": CoverTrace.trace_id(url),
@@ -3897,22 +3988,24 @@ func download_image(url: String, cache_path: String, callback: Callable, high_pr
 func _process_image_download_queue() -> void:
 	while true:
 		_pending_image_downloads_mutex.lock()
-		if _active_image_download_count >= MAX_CONCURRENT_IMAGE_DOWNLOADS or _pending_image_downloads.is_empty():
+		if _active_image_download_count >= MAX_CONCURRENT_IMAGE_DOWNLOADS or _pending_image_count_locked() <= 0:
 			_pending_image_downloads_mutex.unlock()
 			break
-		var item = _pending_image_downloads.pop_front()
+		var item := _pop_pending_image_download_locked()
 
-		# A download for this URL may have started or finished while the item was queued.
+		# Defensive dedup for a request that became active while this item queued.
 		if _active_image_downloads.has(item.url):
 			var state = _active_image_downloads[item.url]
 			var active_request := int(state.get("trace_request_id", 0))
 			if state.completed:
-				var queued_success = state.success
+				var queued_success: bool = state.success
 				_pending_image_downloads_mutex.unlock()
 				CoverTrace.event("network", "queued_dedup_completed", {"cover": CoverTrace.trace_id(item.url), "request": int(item.get("trace_request_id", 0)), "active_request": active_request, "success": queued_success})
-				item.callback.call(ImageResult.OK if queued_success else ImageResult.FAILED)
+				for queued_callback in item.callbacks:
+					if queued_callback.is_valid():
+						queued_callback.call(ImageResult.OK if queued_success else ImageResult.FAILED)
 			else:
-				state.callbacks.append(item.callback)
+				state.callbacks.append_array(item.callbacks)
 				var waiters: int = state.callbacks.size()
 				_pending_image_downloads_mutex.unlock()
 				CoverTrace.event("network", "queued_dedup_waiter", {"cover": CoverTrace.trace_id(item.url), "request": int(item.get("trace_request_id", 0)), "active_request": active_request, "waiters": waiters})
@@ -3922,9 +4015,9 @@ func _process_image_download_queue() -> void:
 		var started_ms := Time.get_ticks_msec()
 		var enqueued_ms := int(item.get("trace_enqueued_ms", started_ms))
 		var request_id := int(item.get("trace_request_id", 0))
-		_active_image_downloads[item.url] = _make_active_image_state(item.callback, request_id, enqueued_ms, started_ms)
+		_active_image_downloads[item.url] = _make_active_image_state(item.callbacks, request_id, enqueued_ms, started_ms)
 		var active_after := _active_image_download_count
-		var pending_after := _pending_image_downloads.size()
+		var pending_after := _pending_image_count_locked()
 		_pending_image_downloads_mutex.unlock()
 		CoverTrace.event("network", "request_start", {
 			"cover": CoverTrace.trace_id(item.url),
@@ -3949,12 +4042,17 @@ func clear_pending_low_priority_image_downloads() -> int:
 	_pending_image_downloads_mutex.lock()
 	var dropped: Array = []
 	var kept: Array = []
-	for item in _pending_image_downloads:
+	for i in range(_pending_image_download_head, _pending_image_downloads.size()):
+		var item: Dictionary = _pending_image_downloads[i]
 		if item.get("high_priority", false) or item.get("bulk", false):
 			kept.append(item)
 		else:
 			dropped.append(item)
 	_pending_image_downloads = kept
+	_pending_image_download_head = 0
+	_pending_image_downloads_by_url.clear()
+	for item in kept:
+		_pending_image_downloads_by_url[item.url] = item
 	var active_count := _active_image_download_count
 	_pending_image_downloads_mutex.unlock()
 	if not dropped.is_empty():
@@ -3962,8 +4060,9 @@ func clear_pending_low_priority_image_downloads() -> int:
 	for item in dropped:
 		_log_image_drop(item.url)
 		CoverTrace.event("network", "pending_pruned", {"cover": CoverTrace.trace_id(item.url), "request": int(item.get("trace_request_id", 0)), "active": active_count, "pending": kept.size()})
-		if item.callback.is_valid():
-			item.callback.call(ImageResult.DROPPED)
+		for dropped_callback in item.callbacks:
+			if dropped_callback.is_valid():
+				dropped_callback.call(ImageResult.DROPPED)
 	return dropped.size()
 
 
@@ -3988,7 +4087,7 @@ func _start_image_download(url: String, cache_path: String, request_id: int, enq
 		if not _active_image_downloads.has(url):
 			_active_image_download_count = maxi(0, _active_image_download_count - 1)
 			var orphan_active := _active_image_download_count
-			var orphan_pending := _pending_image_downloads.size()
+			var orphan_pending := _pending_image_count_locked()
 			_pending_image_downloads_mutex.unlock()
 			CoverTrace.event("network", "completion_without_active", {
 				"cover": CoverTrace.trace_id(url),
@@ -4012,7 +4111,7 @@ func _start_image_download(url: String, cache_path: String, request_id: int, enq
 		_active_image_download_count = maxi(0, _active_image_download_count - 1)
 		_active_image_downloads.erase(url)
 		var active_after := _active_image_download_count
-		var pending_after := _pending_image_downloads.size()
+		var pending_after := _pending_image_count_locked()
 		_pending_image_downloads_mutex.unlock()
 
 		var completed_ms := Time.get_ticks_msec()
@@ -4076,6 +4175,13 @@ func shutdown() -> void:
 
 	# Clear any queued items without starting them.
 	_queue.clear()
+	_pending_image_downloads_mutex.lock()
+	_pending_image_downloads.clear()
+	_pending_image_download_head = 0
+	_pending_image_downloads_by_url.clear()
+	_active_image_downloads.clear()
+	_active_image_download_count = 0
+	_pending_image_downloads_mutex.unlock()
 
 	# Close any leftover connection pools.
 	_connection_pool_mutex.lock()
@@ -4087,7 +4193,6 @@ func shutdown() -> void:
 	_download_connection_pools.clear()
 	_connection_pool_mutex.unlock()
 
-	_chunk_concurrency_semaphores.clear()
 	_chunked_downloads.clear()
 	_final_copy_progress.clear()
 	_state_file_dirty.clear()

@@ -24,6 +24,7 @@ var _activity_reporting := false
 var _activity_romm_id := 0
 var _activity_device_id := ""
 var _activity_timer: Timer = null
+var _activity_inflight: bool = false
 
 # HTTP Request Pool for efficient reuse during batch operations
 # Note: Pooling is disabled on Android to save memory, enabled on desktop for performance
@@ -393,13 +394,17 @@ func _get_pooled_request() -> HTTPRequest:
 		http.download_file = ""
 		http.download_chunk_size = 65536
 		http.body_size_limit = -1
-		http.timeout = 0.0
+		# Finite default for API calls. Large downloads override this with 0.0
+		# and rely on their existing progress/stall watchdog instead.
+		http.timeout = 30.0
 		http.accept_gzip = true
 		http.use_threads = false
 		return http
 
 	http = HTTPRequest.new()
 	add_child(http)
+	# Fresh requests need the same bound as pooled ones (always on Android).
+	http.timeout = 30.0
 	return http
 
 func _return_request(http: HTTPRequest) -> void:
@@ -2009,9 +2014,14 @@ func _stop_activity_transport() -> void:
 		Engine.get_singleton("KyodaiBridge").stopActivityHeartbeat()
 
 func report_activity_heartbeat(romm_id: int, device_id: String, callback: Callable = Callable()) -> void:
-	if romm_id <= 0 or device_id.is_empty():
+	if romm_id <= 0 or device_id.is_empty() or _activity_inflight:
 		return
-	_make_json_request("/activity/heartbeat", HTTPClient.METHOD_POST, {"rom_id": romm_id, "device_id": device_id}, callback)
+	_activity_inflight = true
+	_make_json_request("/activity/heartbeat", HTTPClient.METHOD_POST, {"rom_id": romm_id, "device_id": device_id}, func(data, error):
+		_activity_inflight = false
+		if callback.is_valid():
+			callback.call(data, error)
+	)
 
 func clear_activity(device_id: String, callback: Callable = Callable()) -> void:
 	if device_id.is_empty():
@@ -2178,8 +2188,10 @@ func download_firmware_zip(firmware_id: int, file_name: String, destination_path
 
 	var http = _get_pooled_request()
 
-	# Set up file download
+	# Set up file download. Keep this long-running path on the pre-existing
+	# unlimited lifetime; buffered API requests use the finite default above.
 	http.download_file = destination_path
+	http.timeout = 0.0
 
 	# Track download progress with a timer
 	var progress_timer: Timer = null

@@ -31,7 +31,7 @@ var _active_filters: Dictionary = {}
 
 # A-Z letter navigation overlay (child of games_grid; does not affect layout)
 var _az_carousel: AZLetterCarousel = null
-# Big-letter flash shown when the carousel swaps letters (child of games_grid).
+# Big-letter viewport flash (grid-owned for lifecycle, top-level for rendering).
 var _az_flash: AZLetterFlash = null
 var _letter_first_index: Dictionary = {}  # letter -> first grid index
 # Right-stick letter stepping: one step per flick (mirrors the zoom
@@ -184,7 +184,7 @@ func _setup_az_carousel() -> void:
 	_az_carousel.scrub_ended.connect(func(): games_grid.set_scrub_cover_suppressed(false))
 	games_grid.add_child(_az_carousel)
 
-	# Grid-centered big-letter flash for carousel letter swaps. Added after the
+	# Viewport-centered big-letter flash for carousel letter swaps. Added after the
 	# carousel so it draws above it; mouse_filter IGNORE so it never eats input.
 	_az_flash = AZLetterFlash.new()
 	_az_flash.name = "AZLetterFlash"
@@ -266,7 +266,7 @@ func _jump_to_letter(letter: String, idx: int) -> void:
 	_flash_az_letter(letter)
 	games_grid.scroll_to_index_and_focus(idx, false)
 
-## Show the grid-centered big-letter flash for a carousel letter swap.
+## Show the viewport-centered big-letter flash for a carousel letter swap.
 ## Skipped while hidden so map reloads and background scrolls never flash.
 func _flash_az_letter(letter: String) -> void:
 	if letter.is_empty():

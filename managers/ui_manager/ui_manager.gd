@@ -925,10 +925,8 @@ func _on_apply_preset_end() -> void:
 	var mask := CardSettingsState.ChangeMask.NONE
 	if card_settings_state:
 		mask = card_settings_state.end_batch() as CardSettingsState.ChangeMask
-	# Effect changes need a full view rebuild; layout/display/media shape/theme
-	# changes are applied live by the grid and other setting_changed handlers.
-	if mask & CardSettingsState.ChangeMask.EFFECTS:
-		view._rebuild_views("Preset applied", true)
+	# CardSettingsState already broadcasts effect changes to every instantiated
+	# grid. Do not also recreate the views and rebuild the same effects twice.
 	theme._on_apply_preset_end()
 	# Theme/layout may have created new focusable controls; re-apply lock if needed.
 	queue_refresh_focus_lock_state()

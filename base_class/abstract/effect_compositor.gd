@@ -25,11 +25,12 @@ func sync(transform: Transform2D, parent_rid: RID, size: Vector2, radius: float,
 	if not is_instance_valid(_group):
 		return
 	var rid := _group.get_canvas_item()
+	# Preset reconciliation can replace every child effect while preserving the
+	# compositor's geometry. Always refresh the parent surface and its coverage;
+	# caching only the outer transform/size is not a valid rendering generation.
 	RenderingServer.canvas_item_set_parent(rid, parent_rid)
 	RenderingServer.canvas_item_set_transform(rid, transform)
 	RenderingServer.canvas_item_set_draw_index(rid, draw_index)
-	# An explicit media-local command avoids automatic child-bound fitting,
-	# which can retain a stale origin during layout/theme transitions.
 	RenderingServer.canvas_item_clear(rid)
 	RenderingServer.canvas_item_add_rect(rid, Rect2(Vector2(-1.0, -1.0), size + Vector2(2.0, 2.0)), Color.WHITE)
 	if _material:
@@ -40,7 +41,7 @@ func get_canvas_item() -> RID:
 	return _group.get_canvas_item() if is_instance_valid(_group) else RID()
 
 func set_visible(value: bool) -> void:
-	if is_instance_valid(_group):
+	if is_instance_valid(_group) and _group.visible != value:
 		_group.visible = value
 
 func free_rids() -> void:

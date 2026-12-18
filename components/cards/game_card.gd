@@ -253,7 +253,7 @@ func _enter_tree():
 		if _current_texture:
 			_media_stack.set_game_texture(_current_texture)
 	if _focus_stack:
-		var focus_parent_rid := _focus_ring_canvas_item if _focus_ring_canvas_item.is_valid() else get_canvas_item()
+		var focus_parent_rid := _ensure_focus_ring_canvas_item()
 		_focus_stack.set_parent_rid(focus_parent_rid)
 		_update_effect_transforms()
 	_update_media()
@@ -434,15 +434,18 @@ func _build_media_stack():
 			effect_settings = config_setting.value.get("effects", [])
 
 	if _media_stack:
-		# Hot-reload: update configs in-place instead of rebuilding
-		_media_stack.update_effect_configs(effect_settings)
+		# Hot-reload: update configs in-place instead of rebuilding. A changed
+		# config flushes once during reconciliation; unchanged configs need one
+		# refresh only when this build was explicitly requested.
+		var config_changed := _media_stack.update_effect_configs(effect_settings)
 		# The media canvas item may have been recreated by a layout change, so
 		# always re-parent the existing stack canvas item to the current item.
 		if _media_canvas_item.is_valid():
 			_media_stack.set_parent_rid(_media_canvas_item)
 		if _current_texture:
 			_media_stack.set_game_texture(_current_texture)
-		_media_stack.update_draw_rects()
+		if not config_changed:
+			_media_stack.force_refresh()
 	else:
 		_media_stack = EffectStack.new()
 		_media_stack.initialize(_media_container, effect_settings, "base_card")
@@ -453,7 +456,6 @@ func _build_media_stack():
 		# The base card shader handles rounded corners; don't clip on the
 		# node-less stack (it has no geometry of its own to clip against).
 		_media_stack.set_clip_children(false)
-		_media_stack.update_draw_rects()
 
 	_sync_compositor_enabled()
 
@@ -548,7 +550,7 @@ func _build_focus_stack() -> void:
 	_focus_stack = EffectStack.new()
 	# Parent the focus stack to the focus ring canvas item so it moves and scales
 	# with the card's unclipped visual transform.
-	var focus_parent_rid := _focus_ring_canvas_item if _focus_ring_canvas_item.is_valid() else get_canvas_item()
+	var focus_parent_rid := _ensure_focus_ring_canvas_item()
 	_focus_stack.set_parent_rid(focus_parent_rid)
 	_focus_stack.set_clip_children(false)
 	_focus_stack.set_visible(false)
@@ -711,15 +713,8 @@ func _update_card_state_from_settings():
 		_media_container.effect_settings = state.get_base_effects()
 		_media_container.focus_effect_settings = state.get_focus_effects()
 
-		# Migrate old keys to unified card_rounding
-		var config_dict = config.duplicate(true)
-		if not config_dict.has("card_rounding"):
-			if config_dict.has("art_rounding"):
-				config_dict["card_rounding"] = config_dict["art_rounding"]
-			elif config_dict.has("corner_radius"):
-				config_dict["card_rounding"] = config_dict["corner_radius"]
-
-		var corner_value = config_dict.get("card_rounding", 0.12)
+		# Migrate old keys to unified card_rounding without copying the whole config.
+		var corner_value = config.get("card_rounding", config.get("art_rounding", config.get("corner_radius", 0.12)))
 		if corner_value is float and corner_value > 1.0:
 			# Backward compat: old configs stored absolute pixels against the 3:4 vertical base width
 			const LEGACY_CORNER_RADIUS_REFERENCE_WIDTH_DP: float = 202.0
@@ -910,6 +905,7 @@ func reset(for_pooling: bool = false) -> void:
 	when for_pooling is true, we keep the effect stacks and current texture
 	allocated so recycled cards don't have to rebuild them from scratch. This
 	avoids the empty-card flash when the grid recycles during zoom/resize."""
+	_invalidate_visual_transform_cache()
 	game = null
 	_is_focused = false
 	_reset_text_scroll()
@@ -1231,7 +1227,19 @@ func _load_cover(high_priority: bool = false) -> void:
 func release_cover() -> void:
 	if _current_texture == null or _current_texture == _loading_texture:
 		return
-	_set_texture(null)
+	# Bypass _set_texture(): snapshot resolution during a trim can synchronously
+	# recreate the very GPU resource we are trying to release.
+	_current_texture = _loading_texture
+	_current_texture_game_id = ""
+	_media_loading = false
+	if _media_stack:
+		_media_stack.set_game_texture(_loading_texture)
+		_media_stack.set_loading(false)
+	if _focus_stack:
+		_focus_stack.set_game_texture(_loading_texture)
+		_focus_stack.set_loading(false)
+	_update_media()
+	queue_redraw()
 
 ## Nudge for visible cards whose cover fetch was suppressed (fast scroll /
 ## A-Z scrub) or dropped by queue backpressure: nothing else re-triggers the
@@ -1731,8 +1739,8 @@ func _update_media_panel_size(force: bool = false) -> void:
 		_media_stack.set_clip_children(false)
 		if _current_texture:
 			_media_stack.set_game_texture(_current_texture)
-		# Always update draw rects on entry/resize so the stack has valid geometry.
-		# Only pay for a full shader pipeline refresh when bounds actually changed.
+		# Direct layout/resize callers do not necessarily rebuild the stack, so
+		# flush changed geometry here before recording the refreshed bounds.
 		var bounds_changed := not _media_bounds.is_equal_approx(_last_refreshed_media_bounds)
 		_media_stack.update_draw_rects()
 		if bounds_changed or force:

@@ -1198,8 +1198,8 @@ func _poll_linux_background(callback: Callable) -> void:
 ## tracking (pid + pgid) when the emulator was reparented or escaped its
 ## original group. Returns true while anything belonging to the launch lives.
 func _linux_target_alive() -> bool:
-	if _background_active_pgid > 1 and is_group_alive(_background_active_pgid):
-		return true
+	# The tracked PID is one cheap /proc read. Avoid scanning every process in
+	# the group on each poll while the launch leader is still alive.
 	if _background_active_pid > 0:
 		var stat := _parse_proc_stat(_background_active_pid)
 		if stat.ok and stat.state != "Z":
@@ -1210,6 +1210,8 @@ func _linux_target_alive() -> bool:
 				_background_active_pgid = pgrp
 				_sync_active_session_runtime()
 			return true
+	if _background_active_pgid > 1 and is_group_alive(_background_active_pgid):
+		return true
 	# Group and PID are gone: scan /proc by the launch signature in case the
 	# emulator escaped the group entirely (own setsid, double-fork daemon).
 	if _background_active_signature != "" or _background_active_exe_signature != "":

@@ -1818,6 +1818,53 @@ func _extract_shadps4_zip(zip_path: String, extract_to: String) -> bool:
 	print("[GameManager] shadPS4: Waiting for extraction to complete...")
 	return await _await_extraction(item_id, "GameManager] shadPS4")
 
+## Main-thread-only: resolve every autoload/registry/game value needed for
+## deletion into an immutable worker plan. The worker consumes only these paths.
+func build_extracted_game_cleanup_plan(game: GameResource, root_path: String) -> Dictionary:
+	var plan := {"paths": [], "ps4_games_root": "", "title_id": ""}
+	if not game:
+		return plan
+	var title_id := game.get_active_title_id()
+	if game.platform_slug == "ps4" and game.selected_sibling_id != 0 and title_id == "":
+		return plan
+	if title_id == "":
+		title_id = game.title_id
+	if title_id == "":
+		return plan
+	plan.title_id = title_id
+	var paths: Array[String] = []
+	match game.platform_slug:
+		"ps3":
+			var emulator_path = launch_manager.registry.get_emulator_install_path("rpcs3")
+			if emulator_path != "":
+				var emulator_dir = launch_manager.registry._get_emulator_directory("rpcs3").rstrip("/")
+				for sub_path in ["games", "dev_hdd0/game"]:
+					paths.append(emulator_dir + "/" + sub_path + "/" + title_id)
+			if game.file_path != "" and game.file_path.get_file() == title_id:
+				paths.append(game.file_path)
+		"psvita":
+			var vita_bases: Array[String] = []
+			var emulator_path = launch_manager.registry.get_emulator_install_path("vita3k")
+			if emulator_path != "":
+				vita_bases.append(launch_manager.registry._get_emulator_directory("vita3k").rstrip("/"))
+			var app_data = launch_manager.registry.get_app_data_path("vita3k")
+			if app_data != "":
+				vita_bases.append(app_data.rstrip("/") + "/vita")
+			for base in vita_bases:
+				for sub_path in ["ux0/app", "ux0/license"]:
+					paths.append(base + "/" + sub_path + "/" + title_id)
+		"ps4":
+			if GameExtraction.ps4_owned_root(root_path + "/ps4", title_id) != "":
+				plan.ps4_games_root = root_path + "/ps4"
+		"xbox360":
+			if game.file_path != "":
+				paths.append(game.file_path)
+			var extracted_path := root_path + "/" + game.platform_slug + "/" + title_id
+			if extracted_path != game.file_path:
+				paths.append(extracted_path)
+	plan.paths = paths
+	return plan
+
 ## Cleans up extracted game files when a game is deleted
 ## Platforms that extract: PS3 (RPCS3), Vita (Vita3K), Xbox 360, PS4
 func cleanup_extracted_game_files(game: GameResource, operation_token: Dictionary = {}) -> void:

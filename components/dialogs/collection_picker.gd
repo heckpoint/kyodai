@@ -106,18 +106,16 @@ func _load_collections() -> void:
 func _update_option_items() -> void:
 	if _option_button == null:
 		return
-	_option_button.clear_items()
 	var valid_count = 0
-	for i in range(_collections.size()):
-		var collection = _collections[i]
+	var items: Array = []
+	for collection in _collections:
 		var id = collection.get("id", 0)
 		var collection_name = collection.get("name", "")
 		var disabled = id == 0 or _disabled_ids.has(id)
-		_option_button.add_item(collection_name, id)
-		if disabled:
-			_option_button.set_item_disabled(i, true)
-		else:
+		items.append({"text": collection_name, "id": id, "disabled": disabled})
+		if not disabled:
 			valid_count += 1
+	_option_button.set_items(items)
 	
 	if valid_count == 0 and _collections.size() > 0:
 		_option_button.placeholder_text = all_disabled_placeholder

@@ -36,6 +36,7 @@ var _active_batch_id: int = -1
 # populated once both creation and the DB-thread precompute finish (phase B).
 var _cards_created: bool = false
 var _precompute_pending: bool = false
+var _precompute_failed: bool = false
 var _precompute_result: Dictionary = {}
 var _pending_payloads: Array[Dictionary] = []
 
@@ -59,6 +60,13 @@ func _ready():
 	add_child(_status_poll_timer)
 
 	super._ready()
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_VISIBILITY_CHANGED and _status_poll_timer:
+		if is_visible_in_tree():
+			_status_poll_timer.start()
+		else:
+			_status_poll_timer.stop()
 
 func refresh_scale() -> void:
 	if not is_node_ready():
@@ -373,7 +381,7 @@ func _render_platform_cards_from_data(data: Array, on_complete: Callable = Calla
 	var enabled_platforms = _get_enabled_platforms()
 
 	# Prepare card payloads up front: loading-state cards are created from
-	# these immediately, while the heavy precompute runs on the DB thread.
+	# these immediately, while the heavy precompute runs on the I/O worker.
 	# Defensive dedup by slug: the slug is the dictionary key for card tracking,
 	# so duplicates would create untracked loading cards that never populate.
 	var fetched_slugs: Array[String] = []
@@ -412,26 +420,30 @@ func _render_platform_cards_from_data(data: Array, on_complete: Callable = Calla
 
 	_cards_created = false
 	_precompute_pending = true
+	_precompute_failed = false
 	_precompute_result = {}
 	_pending_payloads = card_payloads
 
 	# Precompute emulator lists, defaults, firmware state, and install status on
-	# the DB thread so the main thread stays free while the registry/filesystem
+	# the I/O worker so the main thread stays free while the registry/filesystem
 	# lookups run. Runs in parallel with loading-card creation below.
 	var data_copy: Array = data.duplicate(true)
-	MemorySubManager.queue_db_task(
+	MemorySubManager.queue_extraction_task(
 		func(): return _precompute_card_data(data_copy),
 		func(precomputed):
-			# null when the queue dropped the task (overflow): bail with the
-			# pending flag cleared so the populate batch isn't blocked forever.
-			if precomputed == null:
-				_precompute_pending = false
-				if on_complete.is_valid():
-					on_complete.call()
-				return
 			if render_generation != _render_generation or not is_inside_tree():
 				if on_complete.is_valid():
 					on_complete.call()
+				return
+			# null/false when the queue dropped the task (overflow). Keep a
+			# terminal failure state so Phase A cannot populate an empty result.
+			if not precomputed is Dictionary:
+				_precompute_pending = false
+				_precompute_failed = true
+				if _cards_created:
+					_return_all_cards()
+					if on_complete.is_valid():
+						on_complete.call()
 				return
 			_precompute_result = precomputed
 			_precompute_pending = false
@@ -457,13 +469,18 @@ func _render_platform_cards_from_data(data: Array, on_complete: Callable = Calla
 					on_complete.call()
 				return
 			_cards_created = true
+			if _precompute_failed:
+				_return_all_cards()
+				if on_complete.is_valid():
+					on_complete.call()
+				return
 			_maybe_start_populate_batch(render_generation, enabled_platforms, fetched_slugs, on_complete)
 	, _get_frame_budget_us())
 
 func _maybe_start_populate_batch(render_generation: int, enabled_platforms: Dictionary, fetched_slugs: Array[String], on_complete: Callable) -> void:
 	"""Gate for the populate batch: it needs both the loading cards created and
 	the DB-thread precompute finished, whichever comes last."""
-	if render_generation != _render_generation or not is_inside_tree():
+	if render_generation != _render_generation or not is_inside_tree() or _precompute_failed:
 		return
 	if not _cards_created or _precompute_pending:
 		return
@@ -518,7 +535,7 @@ func _cards_match_data(data: Array) -> bool:
 	return true
 
 func _precompute_card_data(data: Array) -> Dictionary:
-	"""Runs on the DB thread: gather emulator lists, defaults, firmware state,
+	"""Runs on the I/O worker: gather emulator lists, defaults, firmware state,
 	and install status for every platform so the main thread only does UI work."""
 	var _perf_t0 = Time.get_ticks_msec()
 	var platform_emulator_cache: Dictionary = {}
@@ -683,12 +700,12 @@ func _start_populate_batch(enabled_platforms: Dictionary, precomputed: Dictionar
 	, _get_frame_budget_us())
 
 func _warm_firmware_caches_async(emulator_cache: Dictionary, default_core_cache: Dictionary) -> void:
-	"""Warm firmware-ready caches for every platform/emulator on the DB thread
+	"""Warm firmware-ready caches for every platform/emulator on the I/O worker
 	(off the card-creation critical path), then refresh card indicators once
 	the lookups are all cached. Recursive directory walks never touch the main
 	thread; cards use cache-only indicator lookups in the meantime."""
 	var generation := _render_generation
-	MemorySubManager.queue_db_task(
+	MemorySubManager.queue_extraction_task(
 		func():
 			for slug in emulator_cache.keys():
 				var default_core_id: String = default_core_cache.get(slug, "")
@@ -738,7 +755,7 @@ func _populate_card(card: PlatformCard, payload: Dictionary, enabled_platforms: 
 	card.selected_emulator = emulator_id
 	card.selected_core_id = core_id
 
-	# Set registry default emulator for "Auto" display (precomputed on DB thread)
+	# Set registry default emulator for "Auto" display (precomputed on I/O worker)
 	card.registry_default_emulator = default_emulator_cache.get(slug, "")
 
 	# Load available emulators for this platform (use cached lookup when available)
@@ -1103,11 +1120,11 @@ func _on_firmware_download_completed(platform_slug: String, _success: bool):
 	var card = _platform_cards.get(platform_slug)
 	if not card:
 		return
-	# Re-warm on the DB thread, then refresh: the card's indicator lookup is
+	# Re-warm on the I/O worker, then refresh: the card's indicator lookup is
 	# cache-only, so the recursive filesystem walk must not run on this thread.
 	var effective_emulator: String = card.selected_emulator if card.selected_emulator != "" else card.registry_default_emulator
 	var core_id: String = card.selected_core_id if card.selected_emulator == "retroarch" else ""
-	MemorySubManager.queue_db_task(
+	MemorySubManager.queue_extraction_task(
 		func():
 			if effective_emulator != "":
 				LaunchManager.is_platform_firmware_ready(platform_slug, effective_emulator, core_id)

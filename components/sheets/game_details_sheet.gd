@@ -117,6 +117,8 @@ func _init():
 
 # Preloaded data while a context menu is open.
 var _prepared_romm_id: int = 0
+var _cover_load_generation: int = 0
+var _cover_retry_count: int = 0
 var _prepared_cover: Texture2D = null
 
 func _ready():
@@ -651,6 +653,9 @@ func _decide_screenshots_placement() -> void:
 ## the violated axis. Gated on M3Debug (debug_geometry_logging); grep logcat
 ## for "min-chain".
 func _report_content_budget(tag: String) -> void:
+	# Guard before super: its budget check also performs a minimum-size walk.
+	if not M3Debug.is_enabled():
+		return
 	super._report_content_budget(tag)
 	if not _sheet_container:
 		return
@@ -663,7 +668,7 @@ func _report_content_budget(tag: String) -> void:
 	_dump_min_chain(tag, _sheet_container, "y" if over_y else "x", 0)
 
 func _dump_min_chain(tag: String, node: Control, axis: String, depth: int) -> void:
-	if depth > 10:
+	if depth > 10 or not M3Debug.is_enabled():
 		return
 	var listing := ""
 	var worst: Control = null
@@ -756,6 +761,7 @@ func set_game(game: GameResource) -> void:
 
 func clear_content() -> void:
 	_current_game = null
+	_cover_load_generation += 1
 	if is_instance_valid(studio_row):
 		studio_row.visible = false
 		for child in studio_row.get_children():
@@ -1728,19 +1734,17 @@ func prepare_for_game(romm_id: int) -> void:
 		MemorySubManager.queue_image_task(
 			func() -> Image:
 				return MemorySubManager.prepare_image_for_texture(_decode_cover_downscaled(game.cover_path)),
-			func(img: Image):
-				if is_instance_valid(self) and img and not img.is_empty():
-					_prepared_cover = MemorySubManager.create_texture_from_image(img)
-					if _prepared_cover:
-						MemorySubManager.cache_texture(cache_key, _prepared_cover)
-		)
+			func(result: MemorySubManager.ImageTaskResult):
+				if is_instance_valid(self) and result.is_success():
+					_prepared_cover = MemorySubManager.get_or_create_texture(cache_key, result.image)
+		, false, cache_key)
 
 func _setup_sibling_dropdown(game: GameResource) -> void:
 	if not sibling_dropdown:
 		return
 
-	sibling_dropdown.clear_items()
 	_sibling_options = []
+	var dropdown_items: Array = []
 
 	# Add the main game as the first option
 	var main_label := game.file_name if game.file_name else game.title
@@ -1753,7 +1757,7 @@ func _setup_sibling_dropdown(game: GameResource) -> void:
 		"file_name": game.file_name,
 		"file_size": game.file_size
 	})
-	sibling_dropdown.add_item(main_label)
+	dropdown_items.append(main_label)
 
 	# Add siblings, ordered by RomM's sort_comparator when available
 	var sorted_siblings = game.siblings.duplicate()
@@ -1777,7 +1781,8 @@ func _setup_sibling_dropdown(game: GameResource) -> void:
 			var disc_number: int = sibling.get("disc_number", 0)
 			if disc_number > 0 and not sibling_label.to_lower().contains("(disc"):
 				sibling_label = "Disc %d: %s" % [disc_number, sibling_label]
-			sibling_dropdown.add_item(sibling_label)
+			dropdown_items.append(sibling_label)
+	sibling_dropdown.set_items(dropdown_items)
 
 	# Select the currently active sibling
 	var active_id = game.selected_sibling_id if game.selected_sibling_id != 0 else game.romm_id
@@ -1865,9 +1870,7 @@ func _setup_status_dropdown(game: GameResource) -> void:
 	if not is_romm_game:
 		return
 
-	status_dropdown.clear_items()
-	for opt in STATUS_OPTIONS:
-		status_dropdown.add_icon_item(opt["icon"], opt["label"])
+	status_dropdown.set_items(STATUS_OPTIONS)
 	_update_status_selection()
 
 func _update_status_selection() -> void:
@@ -1984,7 +1987,11 @@ func _update_file_info_display(game: GameResource) -> void:
 		else:
 			title_id_label.visible = false
 
-func _load_cover(game: GameResource) -> void:
+func _load_cover(game: GameResource, is_retry: bool = false) -> void:
+	_cover_load_generation += 1
+	if not is_retry:
+		_cover_retry_count = 0
+	var generation := _cover_load_generation
 	_set_cover_texture(null)
 
 	# Use a cover that was decoded while the context menu was open.
@@ -2014,34 +2021,61 @@ func _load_cover(game: GameResource) -> void:
 		MemorySubManager.queue_image_task(
 			func() -> Image:
 				return MemorySubManager.prepare_image_for_texture(_decode_cover_downscaled(cache_path)),
-			func(img: Image):
+			func(result: MemorySubManager.ImageTaskResult):
 				if is_instance_valid(cover_texture):
 					M3Shimmer.detach(cover_texture)
-					if img and not img.is_empty():
-						var tex := MemorySubManager.create_texture_from_image(img)
+					if generation != _cover_load_generation or not _current_game or _current_game.romm_id != game.romm_id:
+						return
+					if result.is_success():
+						var tex := MemorySubManager.get_or_create_texture(cache_key, result.image)
 						if tex:
-							MemorySubManager.cache_texture(cache_key, tex)
 							_set_cover_texture(tex)
 							return
+					if result.is_cancelled() or result.status == MemorySubManager.ImageTaskResult.Status.DROPPED:
+						_schedule_cover_decode_retry(game, generation)
+						return
 				# Decode failed (corrupt or extension-mismatched cache file):
 				# fall back to the remote path rather than showing nothing.
-				_load_cover_remote(game)
-		)
+				_load_cover_remote(game, generation)
+		, false, cache_key)
 		return
 
 	# Remote URL not yet on disk: keep the existing async path.
-	_load_cover_remote(game)
+	_load_cover_remote(game, generation)
 
-func _load_cover_remote(game: GameResource) -> void:
+func _schedule_cover_decode_retry(game: GameResource, generation: int) -> void:
+	if generation != _cover_load_generation or not is_inside_tree():
+		return
+	if _cover_retry_count >= 3:
+		if game.cover_url and game.cover_url.begins_with("http"):
+			_load_cover_remote(game, generation)
+		else:
+			_set_cover_texture(null)
+		return
+	_cover_retry_count += 1
+	await get_tree().create_timer(0.25 * _cover_retry_count).timeout
+	if generation != _cover_load_generation or not is_instance_valid(self):
+		return
+	if not _current_game or _current_game.romm_id != game.romm_id:
+		return
+	_load_cover(game, true)
+
+func _load_cover_remote(game: GameResource, generation: int) -> void:
 	if game.cover_url and game.cover_url.begins_with("http"):
 		if is_instance_valid(cover_texture):
 			M3Shimmer.attach(cover_texture, 0.0)
-		DataManager.load_image(game.cover_url, func(texture, _r: int):
+		DataManager.load_image(game.cover_url, func(texture, result: int):
 			if not is_instance_valid(cover_texture):
 				return
 			M3Shimmer.detach(cover_texture)
-			if texture and _current_game and _current_game.romm_id == game.romm_id:
+			if generation != _cover_load_generation or not _current_game or _current_game.romm_id != game.romm_id:
+				return
+			if texture:
 				_set_cover_texture(texture)
+			elif result == DownloadSubManager.ImageResult.DROPPED or result == DownloadSubManager.ImageResult.CANCELLED:
+				# Remote fallback is terminal and bounded; never leave shimmer on
+				# or recursively redownload after a transient queue result.
+				_set_cover_texture(null)
 		)
 
 func _set_cover_texture(texture: Texture2D) -> void:

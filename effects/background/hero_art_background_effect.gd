@@ -11,6 +11,10 @@ const MAX_TEXTURE_SIZE: int = 1024
 var _current_game_id: String = ""
 var _current_task_id: int = -1
 var _fade_tween: Tween = null
+var _retry_count: int = 0
+var _load_generation: int = 0
+var _retry_pending: bool = false
+var _retry_game: GameResource = null
 
 func _ready():
 	super._ready()
@@ -30,7 +34,9 @@ func _exit_tree():
 		_fade_tween.kill()
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_RESIZED:
+	if what == NOTIFICATION_ENTER_TREE and _retry_pending and _retry_game:
+		_schedule_retry(_retry_game, _current_game_id, _load_generation)
+	elif what == NOTIFICATION_RESIZED:
 		_set_shader_param("rect_size", size)
 
 func _setup_shader() -> void:
@@ -71,10 +77,16 @@ func _on_gui_focus_changed(control: Control) -> void:
 			return
 		node = node.get_parent()
 
-func set_game(game: GameResource) -> void:
+func set_game(game: GameResource, is_retry: bool = false) -> void:
 	if game and game.id == _current_game_id:
 		return
+	if not is_retry:
+		_retry_count = 0
 	_current_game_id = game.id if game else ""
+	_load_generation += 1
+	_retry_pending = false
+	_retry_game = null
+	var generation := _load_generation
 
 	var cache_path = _get_cache_path(game)
 	if cache_path.is_empty():
@@ -120,21 +132,50 @@ func set_game(game: GameResource) -> void:
 			return MemorySubManager.prepare_image_for_texture(img)
 		return null
 
-	var callback_callable = func(image: Image):
+	var callback_callable = func(result: MemorySubManager.ImageTaskResult):
+		if generation != _load_generation:
+			return
 		_current_task_id = -1
 		if not is_instance_valid(self):
 			return
 		if _current_game_id != loading_id:
 			return
-		if image and not image.is_empty():
-			var tex = MemorySubManager.create_texture_from_image(image)
+		if result.is_cancelled() or result.status == MemorySubManager.ImageTaskResult.Status.DROPPED:
+			_schedule_retry(game, loading_id, generation)
+			return
+		if result.is_success():
+			var tex = MemorySubManager.get_or_create_texture(MemorySubManager.cover_cache_key(cache_path, MAX_TEXTURE_SIZE), result.image)
 			if tex:
-				MemorySubManager.cache_texture(MemorySubManager.cover_cache_key(cache_path, MAX_TEXTURE_SIZE), tex)
+				_retry_count = 0
 				_set_art(tex)
 				return
 		_clear_art()
 
-	_current_task_id = MemorySubManager.queue_image_task(load_callable, callback_callable, true)
+	_current_task_id = MemorySubManager.queue_image_task(load_callable, callback_callable, true, MemorySubManager.cover_cache_key(cache_path, MAX_TEXTURE_SIZE))
+
+func _schedule_retry(game: GameResource, loading_id: String, generation: int) -> void:
+	if generation != _load_generation:
+		return
+	if _retry_count >= 3:
+		_clear_art()
+		return
+	if not is_inside_tree():
+		_retry_pending = true
+		_retry_game = game
+		return
+	_retry_pending = false
+	_retry_game = null
+	_retry_count += 1
+	var tree := get_tree()
+	if tree == null:
+		_retry_pending = true
+		_retry_game = game
+		return
+	await tree.create_timer(0.25 * _retry_count).timeout
+	if generation != _load_generation or not is_instance_valid(self) or _current_game_id != loading_id:
+		return
+	_current_game_id = ""
+	set_game(game, true)
 
 func _get_cache_path(game: GameResource) -> String:
 	if not game or not game.has_cover_art:
@@ -160,6 +201,9 @@ func _set_art(tex: Texture2D) -> void:
 	_fade_tween.tween_property(self, "modulate:a", 1.0, 0.35)
 
 func _clear_art() -> void:
+	_load_generation += 1
+	_retry_pending = false
+	_retry_game = null
 	_cancel_pending_load()
 	_set_shader_param("has_art", false)
 	modulate.a = 1.0

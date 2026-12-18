@@ -52,6 +52,8 @@ signal save_sync_completed(game: GameResource, success: bool, message: String)
 @warning_ignore("unused_signal")
 signal collection_membership_changed(collection_id: int, romm_id: int)
 
+var _pending_game_deletions: Dictionary = {}  # romm_id -> true until FS + DB finish
+
 @onready var database: DatabaseSubManager = $DatabaseSubManager
 @onready var sync: SyncSubManager = $SyncSubManager
 @onready var cover: CoverSubManager = $CoverSubManager
@@ -394,6 +396,9 @@ func set_game_favorite(game: GameResource, favorite: bool, notify: bool = true, 
 	user_props.set_favorite(game, favorite, notify, callback)
 
 
+func is_game_deletion_pending(romm_id: int) -> bool:
+	return _pending_game_deletions.has(romm_id)
+
 func delete_game_download(game: GameResource, callback: Callable = Callable(), force_db_update: bool = false) -> bool:
 	"""Delete a downloaded game file and update the database.
 	Multi-disc games delete as a unit — every downloaded disc plus the
@@ -403,6 +408,17 @@ func delete_game_download(game: GameResource, callback: Callable = Callable(), f
 	entries are cleared anyway."""
 	if not database.is_database_ready() or not game:
 		push_error("[DataManager] Cannot delete: DB not ready or game is null")
+		if callback.is_valid():
+			callback.call(false)
+		return false
+	if is_game_deletion_pending(game.romm_id):
+		SystemManager.notifications.show_notification("Deletion is already in progress for " + game.get_display_name(), SystemManager.notifications.Type.INFO)
+		if callback.is_valid():
+			callback.call(false)
+		return false
+	if LaunchManager and LaunchManager.is_game_launch_pending(game.romm_id):
+		push_warning("[DataManager] Refusing to delete a game while launch is preparing: " + game.title)
+		SystemManager.notifications.show_notification("Wait for the current launch to finish before deleting it", SystemManager.notifications.Type.ERROR)
 		if callback.is_valid():
 			callback.call(false)
 		return false
@@ -475,82 +491,99 @@ func delete_game_download(game: GameResource, callback: Callable = Callable(), f
 			callback.call(false)
 		return false
 
-	# Best-effort file deletion: a missing file never bails the operation
-	# (it may be a leftover from a previous partial delete), and inside a
-	# multi-disc set one stubborn file shouldn't strand the rest.
-	var any_existed := false
-	var any_failed := false
-	for del_file_name in delete_file_names:
-		var abs_path = root_path + "/" + game.platform_slug + "/" + del_file_name
-		# File names and platform slugs originate from the RomM server; never
-		# delete anything outside the configured games folder.
-		if not FSM.is_path_contained(abs_path, root_path):
-			push_error("[DataManager] Refusing to delete path outside games folder: " + abs_path)
-			any_failed = true
-			continue
-		if not FSM.file_exists(abs_path):
-			continue
-		any_existed = true
-		if not FSM.delete_file(abs_path):
-			any_failed = true
-			push_error("[DataManager] Failed to delete file: " + abs_path)
-		elif FSM.file_exists(abs_path):
-			any_failed = true
-			push_error("[DataManager] File still exists after deletion attempt: " + abs_path)
+	# Recursive trees and multi-disc ROMs can be large. Do every filesystem
+	# operation on the extraction worker, then apply the authoritative result to
+	# the DB and GameResource back on the main thread.
+	var platform_slug := game.platform_slug
+	var delete_m3u := game.is_multi_disc() and game.m3u_path != ""
+	var m3u_path := game.m3u_path
+	var cleanup_plan: Dictionary = LaunchManager.build_extracted_game_cleanup_plan(game, root_path)
+	_pending_game_deletions[game.romm_id] = true
+	MemorySubManager.queue_extraction_task(
+		func() -> Dictionary:
+			# Best-effort deletion: one stubborn disc must not strand the rest.
+			var any_existed := false
+			var any_failed := false
+			for del_file_name in delete_file_names:
+				var abs_path := root_path + "/" + platform_slug + "/" + del_file_name
+				# Server-provided names must never escape the configured root.
+				if not FSM.is_path_contained(abs_path, root_path):
+					push_error("[DataManager] Refusing to delete path outside games folder: " + abs_path)
+					any_failed = true
+					continue
+				if not FSM.file_exists(abs_path):
+					continue
+				any_existed = true
+				if not FSM.delete_file(abs_path):
+					any_failed = true
+					push_error("[DataManager] Failed to delete file: " + abs_path)
+				elif FSM.file_exists(abs_path):
+					any_failed = true
+					push_error("[DataManager] File still exists after deletion attempt: " + abs_path)
 
-	if not any_existed and not force_db_update:
-		if not ps4_delete_lock.is_empty():
-			OperationLifecycle.release(ps4_delete_lock)
-		push_error("[DataManager] No files found on disk for: " + game.title)
-		if callback.is_valid():
-			callback.call(false)
-		return false
+			if not any_existed and not force_db_update:
+				return {"success": false, "reason": "missing"}
+			if any_failed and not force_db_update:
+				return {"success": false, "reason": "failed"}
 
-	if any_failed and not force_db_update:
-		if not ps4_delete_lock.is_empty():
-			OperationLifecycle.release(ps4_delete_lock)
-		# Leave the DB untouched so the rows still match what's on disk; the
-		# force dialog lets the user clear the entries anyway.
-		if callback.is_valid():
-			callback.call(false)
-		return false
+			# The generated playlist is regenerable, so failure only logs.
+			if delete_m3u and FSM.file_exists(m3u_path) and not FSM.delete_file(m3u_path):
+				push_error("[DataManager] Failed to delete m3u: " + m3u_path)
 
-	# The generated playlist goes with the discs (regenerable cruft, so a
-	# failed delete here only logs).
-	if game.is_multi_disc() and game.m3u_path != "":
-		if FSM.file_exists(game.m3u_path) and not FSM.delete_file(game.m3u_path):
-			push_error("[DataManager] Failed to delete m3u: " + game.m3u_path)
-		game.m3u_path = ""
-		update_game_m3u_path(game.romm_id, "")
+			# Execute only the immutable plan built on the main thread. No Node,
+			# autoload, registry, or settings access is permitted on this worker.
+			for cleanup_path in cleanup_plan.get("paths", []):
+				if FSM.dir_exists(cleanup_path):
+					print("[DataManager] Cleaning up extracted game data: " + cleanup_path)
+					FSM.delete_dir_recursive(cleanup_path)
+			var ps4_games_root := str(cleanup_plan.get("ps4_games_root", ""))
+			var cleanup_title_id := str(cleanup_plan.get("title_id", ""))
+			if ps4_games_root != "" and cleanup_title_id != "":
+				# ps4_delete_lock already owns this root; no second lock or shared
+				# lifecycle state is needed on the worker.
+				var cleanup := GameExtraction.cleanup_ps4_extracted_game(ps4_games_root, cleanup_title_id, FSM)
+				for deleted in cleanup.get("deleted", []):
+					print("[DataManager] Cleaned up extracted PS4 game data: " + str(deleted))
+				for error in cleanup.get("errors", []):
+					push_warning("[DataManager] " + str(error))
+			return {"success": true},
+		func(result: Variant):
+			if not ps4_delete_lock.is_empty():
+				OperationLifecycle.release(ps4_delete_lock)
+			if not result is Dictionary or not result.get("success", false):
+				_pending_game_deletions.erase(game.romm_id)
+				if result is Dictionary and result.get("reason", "") == "missing":
+					push_error("[DataManager] No files found on disk for: " + game.title)
+				# Leave the DB untouched so rows still match what is on disk.
+				if callback.is_valid():
+					callback.call(false)
+				return
 
-	print("[DataManager] delete_game_download: clearing variants " + str(delete_ids) + " of game " + game.title + " (romm_id=" + str(game.romm_id) + ")")
+			if delete_m3u:
+				game.m3u_path = ""
+				update_game_m3u_path(game.romm_id, "")
+			print("[DataManager] delete_game_download: clearing variants " + str(delete_ids) + " of game " + game.title + " (romm_id=" + str(game.romm_id) + ")")
 
-	# Clean up extracted game files for platforms that extract during launch
-	LaunchManager.cleanup_extracted_game_files(game, ps4_delete_lock)
-	if not ps4_delete_lock.is_empty():
-		OperationLifecycle.release(ps4_delete_lock)
-
-	# Persist to database and mirror the authoritative result in memory.
-	# reconcile_root lets the DB clear group siblings whose files are also
-	# gone - otherwise a stale sibling stamp re-fills the group cache and the
-	# entry survives the delete on Home.
-	database.record_variants_deleted(group_ids, delete_ids, func(result: Dictionary):
-		var success: bool = result.get("success", false)
-		print("[DataManager] delete_game_download: DB update result for " + game.title + " = " + str(success))
-		if success:
-			if delete_ids.has(game.romm_id):
-				game.has_local_copy = false
-				game.file_path = ""
-			if int(result.get("master_id", 0)) == game.romm_id:
-				game.downloaded_sibling_ids = result.get("cache", [])
-			else:
-				for deleted_id in delete_ids:
-					if deleted_id != game.romm_id:
-						game.downloaded_sibling_ids.erase(deleted_id)
-			game_updated.emit(game)
-		if callback.is_valid():
-			callback.call(success)
-	, root_path)
+			# reconcile_root clears group siblings whose files are also gone.
+			database.record_variants_deleted(group_ids, delete_ids, func(db_result: Dictionary):
+				var success: bool = db_result.get("success", false)
+				print("[DataManager] delete_game_download: DB update result for " + game.title + " = " + str(success))
+				if success:
+					if delete_ids.has(game.romm_id):
+						game.has_local_copy = false
+						game.file_path = ""
+					if int(db_result.get("master_id", 0)) == game.romm_id:
+						game.downloaded_sibling_ids = db_result.get("cache", [])
+					else:
+						for deleted_id in delete_ids:
+							if deleted_id != game.romm_id:
+								game.downloaded_sibling_ids.erase(deleted_id)
+					game_updated.emit(game)
+				_pending_game_deletions.erase(game.romm_id)
+				if callback.is_valid():
+					callback.call(success)
+			, root_path)
+	)
 	return true
 
 

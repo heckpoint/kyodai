@@ -52,13 +52,22 @@ var _pending: Array[NotificationEntry] = []
 var _notification_id_counter: int = 0
 var _overlay_type_counter: int = 0
 var _check_interval: float = 0.5
+var _check_timer: Timer = null
 
 func _ready() -> void:
-	var timer = Timer.new()
-	timer.wait_time = _check_interval
-	timer.timeout.connect(_check_notifications)
-	add_child(timer)
-	timer.start()
+	_check_timer = Timer.new()
+	_check_timer.wait_time = _check_interval
+	_check_timer.timeout.connect(_check_notifications)
+	add_child(_check_timer)
+	_sync_check_timer()
+
+func _sync_check_timer() -> void:
+	if not _check_timer:
+		return
+	if _entries.is_empty() and _pending.is_empty():
+		_check_timer.stop()
+	elif _check_timer.is_stopped():
+		_check_timer.start()
 
 ## Thread-safe wrapper for show_notification()
 func show_notification_safe(
@@ -132,6 +141,7 @@ func _create_entry(id: int, text: String, type: Type, min_duration: float, progr
 	else:
 		# Stack is full of pinned/progress entries - queue instead of dropping.
 		_pending.push_back(entry)
+	_sync_check_timer()
 
 ## Ensures a visible slot is available: true if the stack has room or an
 ## evictable (unpinned, non-progress) entry was dismissed to make room.
@@ -219,6 +229,7 @@ func _on_snackbar_dismissed(snackbar: M3Snackbar) -> void:
 	notification_dismissed.emit(entry.id)
 	_reposition_stack()
 	_drain_pending()
+	_sync_check_timer()
 
 ## Moves queued notifications into newly freed visible slots.
 func _drain_pending() -> void:
@@ -227,6 +238,7 @@ func _drain_pending() -> void:
 		# _show_entry already requeued the entry and scheduled a deferred retry.
 		if not _show_entry(_pending.pop_front()):
 			break
+	_sync_check_timer()
 
 func _reposition_stack() -> void:
 	# Cumulative pixel offsets: progress snackbars are taller than messages,
@@ -259,6 +271,7 @@ func dismiss_notification(id: int) -> void:
 		if entry.id == id:
 			_pending.erase(entry)
 			notification_dismissed.emit(id)
+			_sync_check_timer()
 			return
 
 	var entry := _find_entry_by_id(id)
@@ -272,6 +285,7 @@ func dismiss_notification(id: int) -> void:
 		notification_dismissed.emit(id)
 		_reposition_stack()
 		_drain_pending()
+	_sync_check_timer()
 
 ## Dismisses all visible progress notifications whose base text starts with the
 ## given prefix. Returns true if any notification was dismissed.
@@ -293,6 +307,7 @@ func dismiss_all_notifications() -> void:
 		else:
 			_entries.erase(entry)
 			notification_dismissed.emit(entry.id)
+	_sync_check_timer()
 
 # ============================================================================
 # Live updates

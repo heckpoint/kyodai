@@ -438,7 +438,8 @@ func _dispatch_palette_batches() -> void:
 		_palette_inflight_batches += 1
 		MemorySubManager.queue_image_task(
 			_extract_palette_batch.bind(batch),
-			_on_palette_batch_extracted.bind(batch, generations),
+			func(task_result: MemorySubManager.ImageTaskResult):
+				_on_palette_batch_extracted(task_result.payload, batch, generations),
 			false
 		)
 
@@ -579,21 +580,28 @@ func load_image(url: String, callback: Callable = Callable(), high_priority: boo
 		MemorySubManager.queue_image_task(
 			func():
 				return MemorySubManager.prepare_image_for_texture(_load_image_from_memory(FSM.read_file_bytes(cache_path), cache_path)),
-		func(image):
-			CoverTrace.event("cache", "cached_full_decode_result", {"cover": CoverTrace.trace_id(url), "ok": image != null and not image.is_empty()})
-			if image and not image.is_empty():
-				var texture = MemorySubManager.create_texture_from_image(image)
+		func(result: MemorySubManager.ImageTaskResult):
+			CoverTrace.event("cache", "cached_full_decode_result", {"cover": CoverTrace.trace_id(url), "ok": result.is_success(), "cancelled": result.is_cancelled()})
+			if result.is_success():
+				var texture = MemorySubManager.get_or_create_texture(MemorySubManager.cover_cache_key(cache_path, 0), result.image)
 				if texture:
 					if callback.is_valid():
 						callback.call(texture, DownloadSubManager.ImageResult.OK)
 					data_manager.image_loaded.emit(url, texture)
-				else:
-					# Cache file exists but failed to load, try downloading fresh
-					_load_image_from_network(url, cache_path, callback, high_priority)
+				elif callback.is_valid():
+					callback.call(null, DownloadSubManager.ImageResult.FAILED)
+			elif result.status == MemorySubManager.ImageTaskResult.Status.DROPPED:
+				if callback.is_valid():
+					callback.call(null, DownloadSubManager.ImageResult.DROPPED)
+			elif result.is_cancelled():
+				if callback.is_valid():
+					callback.call(null, DownloadSubManager.ImageResult.CANCELLED)
 			else:
-				# Cache file exists but failed to load, try downloading fresh
+				# Only an actually executed decode can be corrupt. Remove the bad
+				# entry before fetching a replacement instead of decoding it twice.
+				FSM.delete_file(cache_path)
 				_load_image_from_network(url, cache_path, callback, high_priority)
-		, high_priority)
+		, high_priority, MemorySubManager.cover_cache_key(cache_path, 0))
 		return
 
 	# Download if not cached
@@ -617,21 +625,22 @@ func _load_image_from_network(url: String, cache_path: String, callback: Callabl
 		MemorySubManager.queue_image_task(
 			func():
 				return MemorySubManager.prepare_image_for_texture(_load_image_from_memory(FSM.read_file_bytes(cache_path), cache_path)),
-		func(image):
-			CoverTrace.event("cache", "downloaded_full_decode_result", {"cover": CoverTrace.trace_id(url), "ok": image != null and not image.is_empty()})
-			if image and not image.is_empty():
-				var texture = MemorySubManager.create_texture_from_image(image)
+		func(result: MemorySubManager.ImageTaskResult):
+			CoverTrace.event("cache", "downloaded_full_decode_result", {"cover": CoverTrace.trace_id(url), "ok": result.is_success(), "cancelled": result.is_cancelled()})
+			if result.is_success():
+				var texture = MemorySubManager.get_or_create_texture(MemorySubManager.cover_cache_key(cache_path, 0), result.image)
 				if texture:
 					if callback.is_valid():
 						callback.call(texture, DownloadSubManager.ImageResult.OK)
 					data_manager.image_loaded.emit(url, texture)
-				else:
-					# Decode worked but texture creation failed (transient,
-					# e.g. memory pressure). Still must answer the callback:
-					# callers that never get a result stay in loading state
-					# forever.
-					if callback.is_valid():
-						callback.call(null, DownloadSubManager.ImageResult.FAILED)
+				elif callback.is_valid():
+					callback.call(null, DownloadSubManager.ImageResult.FAILED)
+			elif result.status == MemorySubManager.ImageTaskResult.Status.DROPPED:
+				if callback.is_valid():
+					callback.call(null, DownloadSubManager.ImageResult.DROPPED)
+			elif result.is_cancelled():
+				if callback.is_valid():
+					callback.call(null, DownloadSubManager.ImageResult.CANCELLED)
 			else:
 				# Corrupt/partial cache file. Delete it so the next attempt
 				# re-downloads instead of decoding the same bad bytes forever
@@ -642,7 +651,7 @@ func _load_image_from_network(url: String, cache_path: String, callback: Callabl
 				FSM.delete_file(cache_path)
 				if callback.is_valid():
 					callback.call(null, DownloadSubManager.ImageResult.FAILED)
-		, high_priority)
+		, high_priority, MemorySubManager.cover_cache_key(cache_path, 0))
 	, high_priority)
 
 

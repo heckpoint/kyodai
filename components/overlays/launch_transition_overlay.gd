@@ -407,7 +407,6 @@ func _animate_transition():
 					media_container.vertical_offset = 0.0
 			media_container.corner_radius_ratio = lerpf(start_corner_radius, 0.0, t)
 			_update_launch_aperture(t, true)
-			_effect_stack.update_draw_rects()
 			_effect_stack.force_refresh(),
 		0.0, 1.0, PHASE1_DURATION
 	)
@@ -562,7 +561,6 @@ func play_return_to_card(texture: Texture2D) -> void:
 			RenderingServer.canvas_item_set_transform(ci, Transform2D(0.0, current_pos))
 		media_container.corner_radius_ratio = lerpf(0.0, target_radius, t)
 		_update_launch_aperture(t, false)
-		_effect_stack.update_draw_rects()
 		_effect_stack.force_refresh(), 0.0, 1.0, 0.35
 	)
 	tween.chain().tween_callback(func():

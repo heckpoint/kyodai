@@ -670,6 +670,10 @@ func _run_content_hash_tests() -> void:
 	var folder_zip := root + "/folder.zip"
 	_expect(FSM.zip_directory(root + "/folder", folder_zip), "pack folder for hash parity check")
 	_expect(folder_hash == ContentHash.compute_zip_hash(folder_zip), "folder simulation and real ZIP hash agree with empty files")
+	var wrapped_hash: String = ContentHash.compute_folder_zip_hash(root + "/folder", "saves")
+	var wrapped_zip := root + "/wrapped.zip"
+	_expect(FSM.zip_directory(root + "/folder", wrapped_zip, -1, "saves"), "pack wrapped folder without staging")
+	_expect(wrapped_hash == ContentHash.compute_zip_hash(wrapped_zip), "wrapped folder simulation and direct-prefix ZIP hash agree")
 
 func _run_lifecycle_tests() -> void:
 	if FSM.dir_exists("user://temp/operations"):

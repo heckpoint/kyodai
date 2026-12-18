@@ -912,29 +912,13 @@ static func zip_directory(source_dir: String, dest_zip: String, max_file_size: i
 	if not dir_exists(source_dir):
 		push_error("[SystemManager.filesystem] Source directory does not exist: " + source_dir)
 		return false
-	
-	# If root_name is provided, stage to temp directory first
-	var actual_source = source_dir
-	var stage_dir = ""
-	
-	if not root_name.is_empty():
-		stage_dir = "user://temp/saves/stage_" + str(Time.get_ticks_msec()) + "/"
-		var stage_root = stage_dir + root_name
-		DirAccess.make_dir_recursive_absolute(stage_root)
-		var copy_success = copy_dir(source_dir, stage_root)
-		if not copy_success:
-			delete_dir_recursive(stage_dir)
-			return false
-		actual_source = stage_dir
-	
+
 	# Ensure parent directory exists
 	var parent_dir = dest_zip.get_base_dir()
 	if not parent_dir.is_empty() and not dir_exists(parent_dir):
 		if not make_dir_recursive(parent_dir):
-			if not stage_dir.is_empty():
-				delete_dir_recursive(stage_dir)
 			return false
-	
+
 	# Staging paths are reused across attempts; a partial zip from a failed
 	# pass must not leak duplicate entries into the retry (open() appends).
 	if file_exists(dest_zip):
@@ -943,17 +927,17 @@ static func zip_directory(source_dir: String, dest_zip: String, max_file_size: i
 	var err = packer.open(dest_zip)
 	if err != OK:
 		push_error("[SystemManager.filesystem] Failed to open ZIPPacker for: " + dest_zip)
-		if not stage_dir.is_empty():
-			delete_dir_recursive(stage_dir)
 		return false
-	
-	var success = _zip_directory_recursive(packer, actual_source, "", max_file_size)
+
+	# Prefix entries directly instead of copying the whole tree into a staging
+	# directory solely to create root_name inside the archive.
+	var zip_prefix := ""
+	if not root_name.is_empty():
+		zip_prefix = root_name.rstrip("/") + "/"
+		packer.start_file(zip_prefix)
+		packer.close_file()
+	var success = _zip_directory_recursive(packer, source_dir, zip_prefix, max_file_size)
 	packer.close()
-	
-	# Clean up staging directory if used
-	if not stage_dir.is_empty():
-		delete_dir_recursive(stage_dir)
-	
 	return success
 
 ## Creates a ZIP archive from several source directories, each packed under

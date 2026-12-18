@@ -81,7 +81,16 @@ static func resolve_firmware_dir(emulator_id: String, platform_slug: String = ""
 ## the config file. Qt-based yuzu-family configs percent-encode section names,
 ## so eden/azahar need a small transformation before lookup.
 static func _paths_already_enforced(config_path: String, sections: Dictionary, strategy: String) -> bool:
+	if sections.is_empty():
+		return true
 	var fmt := CSM.detect_format(config_path)
+	# Parse structured configs once, not once per managed key. Cemu's raw XML
+	# resolver owns its element extraction and is read once below as well.
+	var parsed: Dictionary = CSM.read_config(config_path, fmt)
+	if parsed.get("status", CSM.Status.MISSING) != CSM.Status.OK:
+		return false
+	var parsed_sections: Dictionary = parsed.get("sections", {})
+	var raw_text := str(parsed.get("text", ""))
 	for section_name: String in sections:
 		var file_section: String = section_name
 		if strategy == "eden_ini" or strategy == "azahar_ini":
@@ -89,13 +98,11 @@ static func _paths_already_enforced(config_path: String, sections: Dictionary, s
 		var section_data: Dictionary = sections[section_name]
 		for key: String in section_data:
 			var expected: String = str(section_data[key])
-			# settings.xml detects as RAW, which CSM.get_value cannot read;
-			# the cemu resolver owns its element extraction.
 			var actual: Variant
 			if strategy == "cemu_xml":
-				actual = CemuXml.read_key(config_path, key)
+				actual = CemuXml.read_key_from_text(raw_text, key)
 			else:
-				actual = CSM.get_value(config_path, key, file_section, fmt)
+				actual = parsed_sections.get(file_section, {}).get(key)
 			if actual == null:
 				return false
 			var actual_str := str(actual).replace("\\", "/").rstrip("/")

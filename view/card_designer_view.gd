@@ -395,7 +395,8 @@ func _save_to_settings() -> void:
 			effects_count = _current_config.effects.size()
 		if _current_config.get("focus_effects") is Array:
 			focus_effects_count = _current_config.focus_effects.size()
-		print("[CardDesignerView] _save_to_settings: effects=", effects_count, " focus_effects=", focus_effects_count, " config=", _current_config)
+		if M3Debug.is_enabled():
+			M3Debug.geom("card_designer", "save config: effects=%d focus_effects=%d" % [effects_count, focus_effects_count])
 		DataManager.set_setting(_current_config.duplicate(true), config_setting)
 
 func reconnect_viewport() -> void:

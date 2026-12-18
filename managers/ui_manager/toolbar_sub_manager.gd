@@ -734,15 +734,16 @@ func _set_card_display_mode(mode: int) -> void:
 			DataManager.save_settings()
 
 func _set_card_media_ratio(ratio: int) -> void:
-	print("[RatioDiag] toolbar click -> _set_card_media_ratio(%d)" % ratio)
+	M3Debug.geom("ratio", "toolbar click -> _set_card_media_ratio(%d)" % ratio)
 	if DataManager:
 		var setting = DataManager.get_setting("card_media_aspect_ratio")
 		if setting:
 			DataManager.set_setting(ratio, setting)
 			DataManager.save_settings()
-			print("[RatioDiag] saved; stored value=%s" % str(DataManager.get_setting("card_media_aspect_ratio").value))
+			if M3Debug.is_enabled():
+				M3Debug.geom("ratio", "saved; stored value=%s" % str(DataManager.get_setting("card_media_aspect_ratio").value))
 	else:
-		print("[RatioDiag] DataManager is null!")
+		push_warning("[Toolbar] Cannot set card media ratio: DataManager is unavailable")
 
 func _set_content_alignment(alignment: int) -> void:
 	if DataManager:
@@ -946,10 +947,9 @@ func _on_current_user_changed(user: Dictionary) -> void:
 				if err != OK or image.is_empty():
 					return null
 				return image,
-			func(image):
-				# image is null when the task was evicted or decode failed.
-				if image != null and is_instance_valid(_user_avatar):
-					_user_avatar.set_avatar_image(image)
+			func(result: MemorySubManager.ImageTaskResult):
+				if result.is_success() and is_instance_valid(_user_avatar):
+					_user_avatar.set_avatar_image(result.image)
 		)
 	)
 

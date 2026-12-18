@@ -144,10 +144,15 @@ func _apply_background_state(full_rebuild: bool) -> void:
 
 func _clear_layers() -> void:
 	for layer in _layers:
-		if is_instance_valid(layer.node):
+		# Scaled effects live under a SubViewportContainer. Free that host so the
+		# viewport and effect are destroyed with it instead of orphaning the host.
+		if layer.has("host") and is_instance_valid(layer.host):
+			layer.host.queue_free()
+		elif is_instance_valid(layer.node):
 			layer.node.queue_free()
-		if is_instance_valid(layer.viewport):
-			layer.viewport.queue_free()
+		if layer.has("host") and not is_instance_valid(layer.host):
+			if is_instance_valid(layer.viewport):
+				layer.viewport.queue_free()
 		if is_instance_valid(layer.effect):
 			layer.effect.free_rid()
 	_layers.clear()
@@ -211,6 +216,7 @@ func _build_background_layer(entry: Dictionary, effect: BackgroundEffect, draw_i
 		_layers.append({
 			"entry": entry, "kind": LAYER_BACKGROUND, "node": effect,
 			"viewport": viewport, "effect": null, "media": null, "draw_index": draw_index,
+			"host": container,
 		})
 	else:
 		effect.z_index = draw_index
@@ -223,6 +229,7 @@ func _build_background_layer(entry: Dictionary, effect: BackgroundEffect, draw_i
 			"entry": entry, "kind": LAYER_BACKGROUND, "node": effect,
 			"viewport": null, "effect": null, "media": null, "draw_index": draw_index,
 		})
+	_update_layer_viewport_activity()
 
 func _build_shared_layer(entry: Dictionary, draw_index: int) -> void:
 	var script_path: String = OVERLAY_REGISTRY.get(entry.get("effect_id", ""), "")

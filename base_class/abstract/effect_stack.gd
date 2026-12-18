@@ -7,6 +7,7 @@ extends RefCounted
 
 var media_container: MediaContainer
 var _effect_configs: Array = []
+var _effect_config_hash: int = 0
 var _context: String = "base_card"
 
 var _parent_rid: RID = RID()
@@ -133,13 +134,19 @@ func initialize(container: MediaContainer, effect_configs: Array, context: Strin
 			if effect:
 				effect.rebind_media_container(container)
 	media_container = container
+	_effect_config_hash = effect_configs.hash()
 	_effect_configs = _clone_effect_configs(effect_configs)
 	_context = context
 	_reconcile_layers()
 
-func update_effect_configs(effect_configs: Array) -> void:
+func update_effect_configs(effect_configs: Array) -> bool:
+	var next_hash := effect_configs.hash()
+	if next_hash == _effect_config_hash:
+		return false
+	_effect_config_hash = next_hash
 	_effect_configs = _clone_effect_configs(effect_configs)
 	_reconcile_layers()
+	return true
 
 func set_game_texture(texture: Texture2D) -> void:
 	if media_container and media_container.texture == texture:

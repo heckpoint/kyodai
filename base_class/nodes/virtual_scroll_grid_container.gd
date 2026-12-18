@@ -79,7 +79,7 @@ func set_grid_orientation(p_view_mode: ViewMode, p_grid_vertical: bool, p_focus_
 	needs_refresh = _apply_focus_scale(p_focus_scale) or needs_refresh
 
 	if needs_refresh:
-		_refresh_buffer(true)
+		_refresh_buffer(true, true)
 		refresh_dimensions()
 		queue_redraw()
 
@@ -184,12 +184,12 @@ func _batch_apply_layout_state() -> void:
 
 	if structure_changed:
 		# One rebuild path: configure flags then refresh buffer, which recalculates layout.
-		_refresh_buffer(true)
+		_refresh_buffer(true, true)
 		queue_redraw()
 	else:
 		# Non-structure changes share the same rebuild path to guarantee a single recalc.
 		if focus_changed or padding_changed or pagination_changed or staggered_changed:
-			_refresh_buffer(true)
+			_refresh_buffer(true, true)
 		elif zoom_changed:
 			_recalculate_layout()
 
@@ -277,7 +277,7 @@ var focus_scale: float = 1.08:
 		if not is_equal_approx(focus_scale, clamped_scale):
 			focus_scale = clamped_scale
 			_recalculate_layout()
-			_refresh_buffer(true)
+			_refresh_buffer(true, true)
 
 ## SINGLE owner of zoom structure: items-per-line N (GRID) or scroll-axis
 ## lines k (LIST/CAROUSEL). Every ratio/zoom/card-size figure is DERIVED from
@@ -353,7 +353,7 @@ const FAST_SCROLL_SUPPRESS_STRIDES: float = 4.0  # px/s threshold = 4 row pitche
 var _scrub_cover_suppressed: bool = false   # external: A-Z carousel drag
 var _cover_dl_suppressed: bool = false      # effective state last applied
 var _lp_gate_held: bool = false             # this grid holds the (refcounted) low-priority decode gate
-var _cover_trace_last_mismatch_ms: int = 0
+var _retry_covers_on_show: bool = false
 ## Incremented on every completed full layout pass and every FlowContainer
 ## sort. Part of the visual sync's pre-draw stamp gate so stamps always
 ## follow layout changes even when scroll/margin/window didn't move.
@@ -629,7 +629,7 @@ func _configure_view_mode() -> void:
 func _update_view_mode() -> void:
 	"""Apply view-mode configuration and rebuild the card buffer."""
 	_configure_view_mode()
-	_refresh_buffer(true)
+	_refresh_buffer(true, true)
 
 func _update_flow_container_flags() -> void:
 	if not _flow_container:
@@ -812,6 +812,7 @@ func _ready():
 	call_deferred("_update_focus_scale_from_settings")
 	call_deferred("_refresh_cached_settings")
 	_focus.connect_viewport.call_deferred()
+	CardMediaLoader.register_suppression_listener(get_instance_id(), _on_cover_download_unsuppressed)
 	_ready_called = true
 
 func _setup_internal_resize_debounce():
@@ -897,6 +898,7 @@ func _enter_tree():
 
 func _exit_tree():
 	FrameWorkScheduler.unregister(self)
+	CardMediaLoader.unregister_suppression_listener(get_instance_id())
 	# frame_pre_draw (visual stamping) is disconnected by _visual_sync's own
 	# _exit_tree; frame_post_draw audit/reality-check connections are owned
 	# (and released) by _debug_overlay. Both exit the tree before this parent.
@@ -935,11 +937,18 @@ func _exit_tree():
 	if _lp_gate_held:
 		_lp_gate_held = false
 		MemorySubManager.release_low_priority_gate(get_instance_id())
+	if _cover_dl_suppressed:
+		_cover_dl_suppressed = false
+		CardMediaLoader.set_download_suppression(get_instance_id(), false)
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_VISIBILITY_CHANGED and not visible:
-		if UIManager:
-			UIManager.exit_focus_lock(self)
+	if what == NOTIFICATION_VISIBILITY_CHANGED:
+		if not visible:
+			if UIManager:
+				UIManager.exit_focus_lock(self)
+		elif _retry_covers_on_show and not CardMediaLoader.downloads_suppressed:
+			_retry_covers_on_show = false
+			_retry_visible_placeholder_covers.call_deferred()
 	elif what == NOTIFICATION_WM_WINDOW_FOCUS_IN:
 		# A focus grab skipped while the window was backgrounded left its
 		# target pending; restore it now that the user is back.
@@ -1006,7 +1015,7 @@ func prefetch_covers_around_window() -> void:
 	var end: int = mini(_source_total_items, int(range_info.get("end", 0)) + RESTORE_PREFETCH_LEAD_LINES * items_per_line)
 	if end <= start:
 		return
-	var bucket := CardMediaLoader.decode_bucket_for_card_size(card_size, CardMediaLoader.current_dpr())
+	var bucket := CardMediaLoader.decode_bucket_for_card_size(_get_decode_card_size(), CardMediaLoader.current_dpr())
 	for idx in range(start, end):
 		if _data.has_index(idx):
 			CardMediaLoader.preload_cover(_data.get_game(idx), bucket, self, idx)
@@ -1016,8 +1025,7 @@ func _on_card_settings_state_changed(mask: int) -> void:
 		return
 
 	var state = UIManager.card_settings_state
-	if mask & CardSettingsState.ChangeMask.MEDIA_SHAPE:
-		print("[RatioDiag] grid got mask=%d idx=%d -> cached=%.3f base=%s" % [mask, state.media_aspect_ratio, _get_media_aspect_ratio(), _get_base_dimensions_for_mode()])
+	var log_ratio := (mask & CardSettingsState.ChangeMask.MEDIA_SHAPE) != 0 and M3Debug.is_enabled()
 
 	if debug_mode:
 		if DEBUG_LOG: print("[Grid] settings changed mask=", mask, " display_mode=", state.display_mode, " media_ratio=", state.media_aspect_ratio, " cached_display=", _cached_card_display_mode, " cached_ratio=", _cached_media_aspect_ratio)
@@ -1026,6 +1034,8 @@ func _on_card_settings_state_changed(mask: int) -> void:
 	# _batch_apply_layout_state() snaps target_card_width_ratio against the
 	# correct base dimensions.
 	_refresh_cached_settings()
+	if log_ratio:
+		M3Debug.geom("ratio", "grid got mask=%d idx=%d -> cached=%.3f base=%s" % [mask, state.media_aspect_ratio, _get_media_aspect_ratio(), _get_base_dimensions_for_mode()])
 
 	if debug_mode:
 		if DEBUG_LOG: print("[Grid] after refresh cached display=", _cached_card_display_mode, " cached_ratio=", _cached_media_aspect_ratio)
@@ -1127,6 +1137,16 @@ func _gui_input(event: InputEvent) -> void:
 		_scroll_container._on_gui_input(event)
 
 func _run_frame_work(_delta: float):
+	if not is_visible_in_tree():
+		# Hidden views must not grow pools, issue data work, or rebuild effects.
+		# Release only the process-wide decode gate so other visible grids proceed.
+		if _lp_gate_held:
+			MemorySubManager.release_low_priority_gate(get_instance_id())
+			_lp_gate_held = false
+		if _cover_dl_suppressed:
+			_cover_dl_suppressed = false
+			CardMediaLoader.set_download_suppression(get_instance_id(), false)
+		return
 	if _window.processing_scroll:
 		_window.processing_scroll = false
 		push_warning("[Grid] _is_processing_scroll was left set between frames; force-cleared")
@@ -2280,7 +2300,7 @@ func _compute_pool_size(available: Vector2) -> int:
 	var buffer_count = visible_count + (visual_buffer_lines * 2 * items_per_line)
 
 	if _source_total_items <= SMALL_LIBRARY_THRESHOLD:
-		return max(_total_items, buffer_count)
+		return _total_items
 	return buffer_count
 
 func _compute_expected_card_size(available: Vector2) -> Vector2:
@@ -2540,26 +2560,10 @@ func _update_cover_dl_suppression() -> void:
 		else:
 			MemorySubManager.release_low_priority_gate(get_instance_id())
 	if want == _cover_dl_suppressed:
-		# Another live grid can overwrite the process-global flag while this
-		# grid's local state remains unchanged. Report that mismatch at rest
-		# instead of silently repairing it and hiding the diagnostic evidence.
-		if CoverTrace.enabled and global_before != want:
-			var now := Time.get_ticks_msec()
-			if now - _cover_trace_last_mismatch_ms >= 5000:
-				_cover_trace_last_mismatch_ms = now
-				CoverTrace.event("grid", "suppression_mismatch", {
-					"grid": get_instance_id(),
-					"want": want,
-					"global": global_before,
-					"fast": fast,
-					"scrub": _scrub_cover_suppressed,
-					"velocity": velocity,
-					"gate_held": _lp_gate_held,
-				})
 		return
 	var previous := _cover_dl_suppressed
 	_cover_dl_suppressed = want
-	CardMediaLoader.downloads_suppressed = want
+	CardMediaLoader.set_download_suppression(get_instance_id(), want)
 	CoverTrace.event("grid", "suppression_transition", {
 		"grid": get_instance_id(),
 		"previous": previous,
@@ -2571,9 +2575,16 @@ func _update_cover_dl_suppression() -> void:
 		"threshold": stride * FAST_SCROLL_SUPPRESS_STRIDES,
 		"gate_held": _lp_gate_held,
 	})
-	if not want:
-		_retry_visible_placeholder_covers()
 
+
+func _on_cover_download_unsuppressed() -> void:
+	if not is_inside_tree():
+		return
+	if not is_visible_in_tree():
+		_retry_covers_on_show = true
+		return
+	_retry_covers_on_show = false
+	_retry_visible_placeholder_covers()
 
 func _retry_visible_placeholder_covers() -> void:
 	var retried := 0
@@ -2595,6 +2606,17 @@ func _retry_visible_placeholder_covers() -> void:
 
 
 
+func _get_decode_card_size() -> Vector2:
+	if view_mode != ViewMode.LIST or _get_card_display_mode() == 2:
+		return card_size
+	var ratio := _get_media_aspect_ratio()
+	if ratio > 0.0:
+		# M3Card horizontal layout reserves 80dp for text-bearing cards.
+		var media_w := card_size.y * ratio
+		var max_w := maxf(M3Units.dp(40.0), card_size.x - M3Units.dp(80.0))
+		return Vector2(maxf(M3Units.dp(40.0), minf(media_w, max_w)), card_size.y)
+	return Vector2(minf(card_size.x, M3Units.dp(M3Card.MEDIA_WIDTH_LIST)), card_size.y)
+
 func _configure_card_size_flags(card: Control) -> void:
 	if not card is M3Card:
 		return
@@ -2603,7 +2625,7 @@ func _configure_card_size_flags(card: Control) -> void:
 	# card.size is never a decode basis, so layout transitions can't mint
 	# duplicate (path, bucket) cache entries.
 	if card is GameCard:
-		card.set_assigned_decode_bucket(CardMediaLoader.decode_bucket_for_card_size(card_size, CardMediaLoader.current_dpr()))
+		card.set_assigned_decode_bucket(CardMediaLoader.decode_bucket_for_card_size(_get_decode_card_size(), CardMediaLoader.current_dpr()))
 
 	if _card_has_begin_bulk_layout:
 		card.begin_bulk_layout()
@@ -3024,7 +3046,17 @@ func _prefetch_scroll_lead(stride: float, items_per_line: int) -> void:
 		return
 	if trace_verbose:
 		if DEBUG_LOG: print("[GridTrace] prefetch-lead: count=", missing.size(), " first=", missing[0], " vel=", velocity, " t=", Time.get_ticks_msec())
-	_data.request(missing[0], missing.size())
+	var batches: Array[Array] = []
+	var current_batch: Array[int] = [missing[0]]
+	for i in range(1, missing.size()):
+		if missing[i] == missing[i - 1] + 1:
+			current_batch.append(missing[i])
+		else:
+			batches.append(current_batch)
+			current_batch = [missing[i]]
+	batches.append(current_batch)
+	for batch in batches:
+		_data.request(batch[0], batch.size())
 
 func _check_preload_needed():
 	var visible_count = _get_visible_count()
@@ -3099,7 +3131,7 @@ func on_items_loaded(items: Array[GameResource], offset: int, _is_preload: bool 
 	# loads) so cover art is decoded before its row scrolls into view. Same
 	# grid-computed bucket the cards are assigned, so warmed entries match
 	# card lookups exactly. Grid + index enable the stale-decode drop.
-	var bucket := CardMediaLoader.decode_bucket_for_card_size(card_size, CardMediaLoader.current_dpr())
+	var bucket := CardMediaLoader.decode_bucket_for_card_size(_get_decode_card_size(), CardMediaLoader.current_dpr())
 	for cache_key in landed:
 		CardMediaLoader.preload_cover(_data.get_game(cache_key), bucket, self, cache_key)
 
@@ -3126,7 +3158,7 @@ func on_items_loaded(items: Array[GameResource], offset: int, _is_preload: bool 
 	_update_card_priorities(visible_start_idx, visible_end_idx)
 	_window.flush_pending_visual_setup_for_visible_zone()
 
-func _refresh_buffer(preserve_scroll: bool = false):
+func _refresh_buffer(preserve_scroll: bool = false, preserve_data: bool = false):
 	# Capture live focus state before recycling so we can restore it after rebuild.
 	var saved_focus_index: int = _focus.focused_virtual_index()
 	# Only a live in-grid focus may trigger a focus restore after the rebuild;
@@ -3143,13 +3175,14 @@ func _refresh_buffer(preserve_scroll: bool = false):
 	if preserve_scroll and _scroll_container:
 		saved_scroll_offset = _scroll_container.scroll_vertical if vertical else _scroll_container.scroll_horizontal
 
-	while _active_cards.size() > 0:
-		_window.recycle_card_at_index(0)
+	_effect_queue.clear_all()
+	if _active_cards.size() > 0:
+		_window.batch_recycle_from_start(_active_cards.size())
 	_spacers.clear_all()
 
-	_data.clear()
+	if not preserve_data:
+		_data.clear()
 	_active_cards_by_index.clear()
-	_effect_queue.clear_all()
 	_margin_container.add_theme_constant_override("margin_top", 0)
 	_margin_container.add_theme_constant_override("margin_bottom", 0)
 	_margin_container.add_theme_constant_override("margin_left", 0)
@@ -3412,6 +3445,8 @@ func refresh_all_card_effects() -> void:
 	"""Refresh effects on active cards. Cards in the visible zone plus a small
 	buffer are rebuilt immediately; the rest are queued and drained over frames
 	to avoid stalling on large grids."""
+	# A synchronous full refresh supersedes a deferred after-layout request.
+	_effect_queue._refresh_after_layout = false
 	_effect_queue.refresh_all()
 
 func refresh_all_card_configs() -> void:

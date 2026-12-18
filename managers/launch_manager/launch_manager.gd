@@ -21,6 +21,7 @@ const AndroidTaskManager := preload("res://managers/launch_manager/android_task_
 # Pending-launch orchestration state
 var _pending_launches: Dictionary = {}  # emulator_id -> Array of {game, callback}
 var _in_flight_launches: Dictionary = {}  # romm_id -> true
+var _in_flight_preparations: Dictionary = {}  # shuffler prep: romm_id -> true
 
 # emulator_id -> true while its Android post-install permissions reminder is open
 var _open_install_reminders: Dictionary = {}
@@ -347,6 +348,9 @@ func get_emulator_active_download(emulator_id: String):
 func cleanup_extracted_game_files(game: GameResource, operation_token: Dictionary = {}) -> void:
 	$GameSubManager.cleanup_extracted_game_files(game, operation_token)
 
+func build_extracted_game_cleanup_plan(game: GameResource, root_path: String) -> Dictionary:
+	return $GameSubManager.build_extracted_game_cleanup_plan(game, root_path)
+
 # ============================================================================
 # Firmware wrappers
 # ============================================================================
@@ -492,7 +496,13 @@ func launch_shuffler_game(game: GameResource, rom_path_override: String, on_pid_
 ## is ready to launch. If preparation updates the ROM path (e.g. extracting a PS3
 ## ZIP to a folder), the new path can be retrieved with get_last_prepared_rom_path().
 func prepare_game_for_shuffler(game: GameResource, emulator_id: String, rom_path_override: String) -> bool:
+	if DataManager.is_game_deletion_pending(game.romm_id) or _in_flight_preparations.has(game.romm_id):
+		return false
+	_in_flight_preparations[game.romm_id] = true
 	var prep_success = await $GameSubManager._prepare_game_for_launch(game, emulator_id, true, rom_path_override)
+	_in_flight_preparations.erase(game.romm_id)
+	if DataManager.is_game_deletion_pending(game.romm_id):
+		return false
 	if prep_success:
 		_last_prepared_rom_paths[game.romm_id] = $GameSubManager._last_prepared_rom_path
 	return prep_success
@@ -502,8 +512,14 @@ func get_last_prepared_rom_path(game: GameResource) -> String:
 	return _last_prepared_rom_paths.get(game.romm_id, "") as String
 
 
+func is_game_launch_pending(romm_id: int) -> bool:
+	return _in_flight_launches.has(romm_id) or _in_flight_preparations.has(romm_id)
+
 ## Guards against concurrent launches of the same game (double-tap, signal storms).
 func _try_begin_launch(game: GameResource) -> bool:
+	if DataManager.is_game_deletion_pending(game.romm_id):
+		SystemManager.notifications.show_notification("Wait for deletion to finish before launching " + game.get_display_name(), SystemManager.notifications.Type.INFO)
+		return false
 	if _in_flight_launches.has(game.romm_id):
 		SystemManager.notifications.show_notification("Launch already in progress for " + game.get_display_name(), SystemManager.notifications.Type.WARNING)
 		return false
@@ -791,6 +807,16 @@ func _queue_game_download_then_launch(game: GameResource) -> void:
 ## Ensures emulator is installed, firmware is ready, and game is prepared.
 ## Returns true if everything is ready and on_ready was called.
 ## Returns false if a download was started (caller should return and wait for callback).
+func _abort_deleted_game_launch(game: GameResource, on_failed: Callable = Callable()) -> bool:
+	if not DataManager.is_game_deletion_pending(game.romm_id):
+		return false
+	SystemManager.notifications.show_notification("Launch cancelled because the game is being deleted", SystemManager.notifications.Type.INFO)
+	_abort_launch_overlay()
+	_end_launch(game.romm_id)
+	if on_failed.is_valid():
+		on_failed.call()
+	return true
+
 func _ensure_prerequisites(game: GameResource, emulator_id: String, on_ready: Callable, prepare_game: bool = true, is_shuffler: bool = false, rom_path_override: String = "", on_failed: Callable = Callable()) -> bool:
 	var emu = registry.get_emulator(emulator_id)
 	var emulator_name = RegistrySubManager.get_emulator_display_name(emu, emulator_id)
@@ -950,6 +976,8 @@ func _ensure_prerequisites(game: GameResource, emulator_id: String, on_ready: Ca
 		
 		return false
 	
+	if _abort_deleted_game_launch(game, on_failed):
+		return false
 	if prepare_game:
 		# Emulator and firmware are ready - prepare game
 		print("[LaunchManager] _ensure_prerequisites: Preparing game for emulator: " + emulator_id)
@@ -973,7 +1001,8 @@ func _ensure_prerequisites(game: GameResource, emulator_id: String, on_ready: Ca
 		print("[LaunchManager] _ensure_prerequisites: Game preparation complete")
 	else:
 		print("[LaunchManager] _ensure_prerequisites: Skipping game preparation (shuffler session)")
-	
+	if _abort_deleted_game_launch(game, on_failed):
+		return false
 	on_ready.call()
 	return true
 
@@ -1096,7 +1125,8 @@ func _session_snapshot_texture(session: GameSession) -> Texture2D:
 ## Internal function to actually launch the game (emulator must be installed)
 func _launch_game_internal(game: GameResource, emulator_id: String) -> void:
 	print("[LaunchManager] _launch_game_internal: ENTER for " + game.get_display_name() + " (emulator: " + emulator_id + ")")
-	
+	if _abort_deleted_game_launch(game):
+		return
 	if process.is_in_background_state():
 		var bg_game = process.get_background_game()
 		if bg_game and bg_game.romm_id != game.romm_id:

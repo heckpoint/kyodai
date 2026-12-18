@@ -35,6 +35,13 @@ var _sidebar_built_compact: bool = false
 # _reconnect_focus_follow and keep a manual ensure_control_visible fallback.
 var _focus_follow_viewport: Viewport = null
 
+var _focus_layout_generation: int = 0
+var _focus_cache_generation: int = -1
+var _focus_cache_content: Control = null
+var _focusables_cache: Array[Control] = []
+var _focusable_rects: Dictionary = {}
+var _focus_invalidation_queued: bool = false
+
 # Snapshot of all SettingsVar values at dialog open, used to revert on Cancel.
 var _snapshot: Dictionary = {}
 var _cancelled: bool = false
@@ -66,6 +73,8 @@ func _ready():
 		if _bottom_actions:
 			_bottom_actions.visible = false
 	_build_two_pane_layout()
+	if not content_slot.resized.is_connected(_on_focus_rect_changed):
+		content_slot.resized.connect(_on_focus_rect_changed)
 	await _build_categories()
 
 	# Hide default body label; keep the title label as the popup title.
@@ -357,6 +366,7 @@ func select_category(id: String) -> void:
 		_right_scroll.remove_child(_right_content)
 
 	_current_category = id
+	_invalidate_focusable_cache()
 
 	# Update button visuals
 	for btn_id in _category_buttons.keys():
@@ -537,15 +547,15 @@ func _input(event: InputEvent) -> void:
 ## Returns true if the directional event was consumed.
 func _handle_settings_focus_direction(focused: Control, dir: int, active_scroll: ScrollContainer) -> bool:
 	var candidate := focused.find_next_valid_focus() if dir == 1 else focused.find_prev_valid_focus()
+	if candidate and active_scroll.is_ancestor_of(candidate) and not candidate is ScrollBar:
+		# Common case: Godot already found a valid target inside this pane. Do
+		# not walk and spatially sort the category just to rediscover it.
+		return false
+
 	var focusables := _get_focusable_content_controls()
 	var idx := focusables.find(focused)
 	var boundary_idx := focusables.size() - 1 if dir == 1 else 0
 	var at_boundary := idx >= 0 and idx == boundary_idx
-
-	if candidate and active_scroll.is_ancestor_of(candidate) and not candidate is ScrollBar:
-		# Godot's next target is still inside the scrollable content: let it go.
-		return false
-
 	if idx < 0:
 		return false
 
@@ -604,24 +614,68 @@ func _scroll_content_by(scroll: ScrollContainer, amount: int) -> void:
 	max_scroll = maxi(max_scroll, 0)
 	scroll.scroll_vertical = clampi(scroll.scroll_vertical + amount, 0, max_scroll)
 
+func _invalidate_focusable_cache() -> void:
+	_focus_layout_generation += 1
+	_focus_cache_generation = -1
+	_focus_cache_content = null
+	_focusables_cache.clear()
+	_focusable_rects.clear()
+
+func _on_focus_structure_changed(_child: Node) -> void:
+	_invalidate_focusable_cache()
+
+func _on_focus_rect_changed() -> void:
+	# Scrolling changes every descendant's global rect. Coalesce those signals;
+	# their relative order is unchanged and the common candidate path is free.
+	if _focus_invalidation_queued:
+		return
+	_focus_invalidation_queued = true
+	call_deferred("_flush_focus_rect_invalidation")
+
+func _flush_focus_rect_invalidation() -> void:
+	_focus_invalidation_queued = false
+	_invalidate_focusable_cache()
+
 func _get_focusable_content_controls() -> Array[Control]:
+	if _right_content != _focus_cache_content or _focus_cache_generation != _focus_layout_generation:
+		_focusables_cache.clear()
+		_focusable_rects.clear()
+		if _right_content:
+			_collect_focusable_content_controls(_right_content, _focusables_cache)
+			for control in _focusables_cache:
+				_focusable_rects[control] = control.get_global_rect()
+		_focusables_cache.sort_custom(func(a: Control, b: Control) -> bool:
+			var ra: Rect2 = _focusable_rects[a]
+			var rb: Rect2 = _focusable_rects[b]
+			if abs(ra.position.y - rb.position.y) > 1.0:
+				return ra.position.y < rb.position.y
+			return ra.position.x < rb.position.x
+		)
+		_focus_cache_content = _right_content
+		_focus_cache_generation = _focus_layout_generation
+	# Focusability can change without tree/rect notifications (focus_mode,
+	# disabled, editable). Filter the cached spatial list on every fallback so
+	# newly enabled controls appear and newly disabled ones cannot trap focus.
 	var out: Array[Control] = []
-	if _right_content:
-		_collect_focusable_content_controls(_right_content, out)
-	out.sort_custom(func(a: Control, b: Control) -> bool:
-		var ra := a.get_global_rect()
-		var rb := b.get_global_rect()
-		if abs(ra.position.y - rb.position.y) > 1.0:
-			return ra.position.y < rb.position.y
-		return ra.position.x < rb.position.x
-	)
+	for control in _focusables_cache:
+		if _is_control_navigable(control):
+			out.append(control)
 	return out
 
 func _collect_focusable_content_controls(node: Node, out: Array[Control]) -> void:
+	# Dynamic settings pages invalidate the sorted generation when their
+	# structure changes; ordinary directional input reuses the cached walk.
+	if not node.child_entered_tree.is_connected(_on_focus_structure_changed):
+		node.child_entered_tree.connect(_on_focus_structure_changed)
+	if not node.child_exiting_tree.is_connected(_on_focus_structure_changed):
+		node.child_exiting_tree.connect(_on_focus_structure_changed)
 	if node is Control:
 		var ctrl := node as Control
-		if _is_control_navigable(ctrl):
-			out.append(ctrl)
+		out.append(ctrl)
+		if not ctrl.visibility_changed.is_connected(_on_focus_rect_changed):
+			ctrl.visibility_changed.connect(_on_focus_rect_changed)
+		if not ctrl.item_rect_changed.is_connected(_on_focus_rect_changed):
+			ctrl.item_rect_changed.connect(_on_focus_rect_changed)
 	for child in node.get_children():
 		_collect_focusable_content_controls(child, out)
 
@@ -742,6 +796,7 @@ func on_viewport_settled() -> void:
 	_apply_scale()
 
 func _apply_scale() -> void:
+	_invalidate_focusable_cache()
 	var compact := _is_compact_sidebar()
 	# The icon-only vs text button choice is made at build time; when the
 	# viewport crosses the compact breakpoint while the dialog is alive,

@@ -115,9 +115,15 @@ static func _unescape(value: String) -> String:
 ## already-enforced check (CSM has no XML value reader). null when the
 ## element is absent or empty.
 static func read_key(config_path: String, key: String) -> Variant:
-	if key != "mlc_path" or not FSM.file_exists(config_path):
+	if not FSM.file_exists(config_path):
 		return null
-	var value := _extract_mlc_path(FSM.read_file(config_path))
+	return read_key_from_text(FSM.read_file(config_path), key)
+
+## Text-input variant for callers that already read the config once.
+static func read_key_from_text(text: String, key: String) -> Variant:
+	if key != "mlc_path":
+		return null
+	var value := _extract_mlc_path(text)
 	if value == "":
 		return null
 	return value

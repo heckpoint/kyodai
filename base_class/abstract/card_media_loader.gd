@@ -18,6 +18,7 @@ var _image_retry_count: int = 0
 var _current_image_task_id: int = -1
 var _drop_retry_count: int = 0
 var _current_download_id: int = 0
+var _load_generation: int = 0
 
 const MAX_IMAGE_RETRIES: int = 3
 # Backpressure (DROPPED) retries: bounded with a short delay so a viewport
@@ -50,6 +51,30 @@ static var _failed_registry := FailedDownloadRegistry.new(FAILURE_RETRY_TTL_SEC,
 ## disk render the placeholder instead of queueing downloads; the grid lifts
 ## the flag on settle and asks visible placeholder cards to retry.
 static var downloads_suppressed: bool = false
+static var _download_suppression_owners: Dictionary = {}
+static var _suppression_listeners: Dictionary = {}
+
+static func register_suppression_listener(owner_id: int, listener: Callable) -> void:
+	_suppression_listeners[owner_id] = listener
+
+static func unregister_suppression_listener(owner_id: int) -> void:
+	_suppression_listeners.erase(owner_id)
+
+## Owner-refcounted suppression: hiding or settling one grid must not clear
+## another grid's fast-scroll suppression, nor leave the process stuck ON.
+static func set_download_suppression(owner_id: int, suppressed: bool) -> void:
+	var was_suppressed := downloads_suppressed
+	if suppressed:
+		_download_suppression_owners[owner_id] = true
+	else:
+		_download_suppression_owners.erase(owner_id)
+	downloads_suppressed = not _download_suppression_owners.is_empty()
+	if was_suppressed and not downloads_suppressed:
+		# The last owner released: every grid may have placeholders deferred by
+		# another grid's scroll, so notify all registered grids, not just this one.
+		for listener in _suppression_listeners.values():
+			if listener.is_valid():
+				listener.call_deferred()
 
 ## Grid-assigned decode bucket (0 = fall back to the card's live size). The
 ## grid computes it from ITS card_size at layout time and assigns it before
@@ -123,14 +148,12 @@ static func preload_cover(game: GameResource, decode_size: int = 0, prefetch_gri
 		return
 	var load_callable = func():
 		return MemorySubManager.prepare_image_for_texture(_load_image_from_buffer(FSM.read_file_bytes(cache_path), size))
-	var callback_callable = func(image):
+	var callback_callable = func(result: MemorySubManager.ImageTaskResult):
 		if prefetch_grid and virtual_index >= 0:
 			if not is_instance_valid(prefetch_grid) or not prefetch_grid.is_index_near_buffer(virtual_index):
 				return  # stale prefetch: window moved on, drop before upload
-		if image and not image.is_empty():
-			var texture = SystemManager.memory.create_texture_from_image(image)
-			if texture:
-				SystemManager.memory.cache_texture(cache_key, texture)
+		if result.is_success():
+			SystemManager.memory.get_or_create_texture(cache_key, result.image)
 	SystemManager.memory.queue_image_task(load_callable, callback_callable, false, cache_key)
 
 func _init(card: GameCard) -> void:
@@ -175,6 +198,7 @@ func get_cover_cache_key(game: GameResource) -> String:
 	return MemorySubManager.cover_cache_key(cache_path, _decode_size())
 
 func load_cover(game: GameResource, high_priority: bool = false) -> void:
+	_load_generation += 1
 	if not game:
 		_set_loading_texture()
 		return
@@ -236,6 +260,7 @@ func load_cover(game: GameResource, high_priority: bool = false) -> void:
 	_load_cached_cover(cache_path, high_priority)
 
 func cancel() -> void:
+	_load_generation += 1
 	if _current_image_task_id > 0:
 		_trace("cancel", _card.game if is_instance_valid(_card) else null, {
 			"loading_game": _loading_game_id,
@@ -270,25 +295,37 @@ func _emit_texture(texture: Texture2D) -> void:
 	emit_signal("texture_loaded", texture)
 
 func _load_cached_cover(cache_path: String, high_priority: bool = false) -> void:
+	_load_generation += 1
+	var generation := _load_generation
 	var target_game_id = _loading_game_id
 
 	if not SystemManager.memory:
 		_set_loading_texture()
 		return
 
+	var cached: Texture2D = SystemManager.memory.get_cached_texture(MemorySubManager.cover_cache_key(cache_path, _decode_size()))
+	if cached:
+		_emit_texture(cached)
+		return
+
 	if _current_image_task_id > 0:
 		SystemManager.memory.cancel_image_task(_current_image_task_id)
 
 	var decode_size := _decode_size()
+	var target_download_id := _current_download_id
 	var load_callable = func():
 		return MemorySubManager.prepare_image_for_texture(_load_image_from_buffer(FSM.read_file_bytes(cache_path), decode_size))
 
-	var callback_callable = func(image):
+	var callback_callable = func(result: MemorySubManager.ImageTaskResult):
+		# Generations distinguish retries even when queue submission returned -1.
+		if generation != _load_generation:
+			return
 		_current_image_task_id = -1
 		_trace("decode_callback", _card.game if is_instance_valid(_card) else null, {
 			"target_game": target_game_id,
 			"cover": CoverTrace.trace_id(cache_path),
-			"ok": image != null and not image.is_empty(),
+			"ok": result.is_success(),
+			"status": result.status,
 			"card_valid": is_instance_valid(_card),
 			"game_matches": is_instance_valid(_card) and _card.game != null and _card.game.id == target_game_id,
 		})
@@ -296,21 +333,27 @@ func _load_cached_cover(cache_path: String, high_priority: bool = false) -> void
 			return
 		if not _card.game or _card.game.id != target_game_id:
 			return
+		if result.is_cancelled() or result.status == MemorySubManager.ImageTaskResult.Status.DROPPED:
+			# Another dedup owner may have cancelled this still-current waiter;
+			# queue drops are likewise transient. Both use bounded recovery.
+			_schedule_drop_retry(_card.game.cover_url, cache_path, high_priority, target_game_id, target_download_id, generation)
+			return
 
-		if image and not image.is_empty():
-			var texture = SystemManager.memory.create_texture_from_image(image)
+		if result.is_success():
+			_drop_retry_count = 0
+			var texture = SystemManager.memory.get_or_create_texture(MemorySubManager.cover_cache_key(cache_path, decode_size), result.image)
 			if texture:
-				SystemManager.memory.cache_texture(MemorySubManager.cover_cache_key(cache_path, decode_size), texture)
 				_emit_texture(texture)
-		else:
+		elif result.status == MemorySubManager.ImageTaskResult.Status.DECODE_FAILED:
 			_image_retry_count += 1
 			_trace("decode_retry", _card.game, {"cover": CoverTrace.trace_id(cache_path), "retry": _image_retry_count})
 			if _image_retry_count < MAX_IMAGE_RETRIES:
 				await _card.get_tree().create_timer(0.1 * _image_retry_count).timeout
-				if is_instance_valid(_card) and _card.game and _card.game.id == target_game_id:
+				if generation == _load_generation and is_instance_valid(_card) and _card.game and _card.game.id == target_game_id:
 					_load_cached_cover(cache_path, high_priority)
 			else:
 				_trace("decode_retry_exhausted", _card.game, {"cover": CoverTrace.trace_id(cache_path), "retries": _image_retry_count})
+				_card._media_loading = false
 				push_error("[CardMediaLoader] Cache file undecodable after %d retries: %s" % [MAX_IMAGE_RETRIES, cache_path])
 
 	_current_image_task_id = SystemManager.memory.queue_image_task(load_callable, callback_callable, high_priority, MemorySubManager.cover_cache_key(cache_path, decode_size))
@@ -322,6 +365,8 @@ func _load_cached_cover(cache_path: String, high_priority: bool = false) -> void
 	})
 
 func _start_cover_download(cover_url: String, cache_path: String, high_priority: bool = false) -> void:
+	_load_generation += 1
+	var generation := _load_generation
 	var target_game_id = _loading_game_id
 
 	_set_loading_texture(true)
@@ -329,35 +374,35 @@ func _start_cover_download(cover_url: String, cache_path: String, high_priority:
 	var download_id = _current_download_id + 1
 	_current_download_id = download_id
 
-	DataManager.load_image(cover_url, func(loaded_texture: Texture2D, result: int):
+	DataManager.cover.download_cover(cover_url, func(result: int):
 		if not is_instance_valid(_card):
 			_trace("download_callback_ignored", null, {"target_game": target_game_id, "reason": "card_freed", "download": download_id})
 			return
-		if download_id != _current_download_id:
+		if generation != _load_generation or download_id != _current_download_id:
 			_trace("download_callback_ignored", _card.game, {"target_game": target_game_id, "reason": "stale_download", "download": download_id, "current_download": _current_download_id})
 			return
 		if not _card.game or _card.game.id != target_game_id:
 			_trace("download_callback_ignored", _card.game, {"target_game": target_game_id, "reason": "game_changed", "download": download_id})
 			return
-		_trace("download_callback", _card.game, {"cover": CoverTrace.trace_id(cover_url), "result": result, "has_texture": loaded_texture != null, "download": download_id})
-		if loaded_texture:
+		_trace("download_callback", _card.game, {"cover": CoverTrace.trace_id(cover_url), "result": result, "download": download_id})
+		if result == DownloadSubManager.ImageResult.OK:
 			_failed_registry.forget(cover_url)
-			# loaded_texture is full-res (CoverSubManager does not downscale),
-			# so it isn't cached under the 512px card key. Show it now, then
-			# warm the proper card variant from the file just written to disk
-			# so the next recycle is a cache hit instead of a decode flash.
-			_emit_texture(loaded_texture)
-			_warm_card_cache_from_disk(cache_path)
-		elif FSM.file_exists(cache_path):
-			_trace("download_file_fallback", _card.game, {"cover": CoverTrace.trace_id(cover_url), "result": result})
-			load_cover(_card.game, high_priority)
+			if FSM.file_exists(cache_path):
+				# Fetch bytes once, then decode only the intended card variant.
+				_load_cached_cover(cache_path, high_priority)
+			else:
+				_trace("download_missing_after_write", _card.game, {"cover": CoverTrace.trace_id(cover_url), "result": result})
+				_schedule_drop_retry(cover_url, cache_path, high_priority, target_game_id, download_id, generation)
 		elif result == DownloadSubManager.ImageResult.DROPPED:
 			# Backpressure (queue full / a teleport pruned the queued request),
 			# not a content failure: no failure TTL - that's what used to leave
 			# covers blank for FAILURE_RETRY_TTL_SEC after a scroll storm.
 			# Bounded short-delay retry so a settled viewport self-heals.
 			_trace("download_dropped", _card.game, {"cover": CoverTrace.trace_id(cover_url), "drop_retry": _drop_retry_count})
-			_schedule_drop_retry(cover_url, cache_path, high_priority, target_game_id, download_id)
+			_schedule_drop_retry(cover_url, cache_path, high_priority, target_game_id, download_id, generation)
+		elif result == DownloadSubManager.ImageResult.CANCELLED:
+			_set_loading_texture(false)
+			return
 		else:
 			_failed_registry.mark_failed(cover_url)
 			_trace("download_failed", _card.game, {"cover": CoverTrace.trace_id(cover_url), "result": result, "failed_urls": _failed_registry.size()})
@@ -367,7 +412,9 @@ func _start_cover_download(cover_url: String, cache_path: String, high_priority:
 ## DROPPED (backpressure) recovery: retry through the download path after a
 ## short delay, bounded so a persistently full queue can't loop forever.
 ## Guards discard the retry if the card was recycled or reassigned meanwhile.
-func _schedule_drop_retry(cover_url: String, cache_path: String, high_priority: bool, target_game_id: String, download_id: int) -> void:
+func _schedule_drop_retry(cover_url: String, cache_path: String, high_priority: bool, target_game_id: String, download_id: int, generation: int) -> void:
+	if generation != _load_generation:
+		return
 	if not is_instance_valid(_card) or not _card.is_inside_tree():
 		return
 	if _drop_retry_count >= MAX_DROP_RETRIES:
@@ -382,7 +429,7 @@ func _schedule_drop_retry(cover_url: String, cache_path: String, high_priority: 
 	await tree.create_timer(DROP_RETRY_DELAY_SEC).timeout
 	if not is_instance_valid(_card):
 		return
-	if download_id != _current_download_id or _loading_game_id != target_game_id:
+	if generation != _load_generation or download_id != _current_download_id or _loading_game_id != target_game_id:
 		return
 	if not _card.game or _card.game.id != target_game_id:
 		return
@@ -395,23 +442,6 @@ func _schedule_drop_retry(cover_url: String, cache_path: String, high_priority: 
 		return
 	_trace("drop_retry_start", _card.game, {"target_game": target_game_id, "cover": CoverTrace.trace_id(cover_url), "retry": _drop_retry_count})
 	_start_cover_download(cover_url, cache_path, high_priority)
-
-## Decode the on-disk cover into the 512px card cache without touching the
-## card's current texture. Used after a fresh download so subsequent recycles
-## hit the cache instead of flashing the placeholder.
-func _warm_card_cache_from_disk(cache_path: String) -> void:
-	var decode_size := _decode_size()
-	var cache_key := MemorySubManager.cover_cache_key(cache_path, decode_size)
-	if not SystemManager.memory or SystemManager.memory.get_cached_texture(cache_key):
-		return
-	var load_callable = func():
-		return MemorySubManager.prepare_image_for_texture(_load_image_from_buffer(FSM.read_file_bytes(cache_path), decode_size))
-	var callback_callable = func(image):
-		if image and not image.is_empty():
-			var texture = SystemManager.memory.create_texture_from_image(image)
-			if texture:
-				SystemManager.memory.cache_texture(cache_key, texture)
-	SystemManager.memory.queue_image_task(load_callable, callback_callable, false, cache_key)
 
 static func _load_image_from_buffer(buffer: PackedByteArray, max_size: int = MAX_COVER_TEXTURE_SIZE) -> Image:
 	if buffer.size() < 16:
