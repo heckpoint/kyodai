@@ -37,6 +37,9 @@ android/plugin/src/main/jniLibs/
 # gdcef / CEF runtime binaries (download from gdcef releases)
 cef_artifacts/
 
+# iOS is not an export target; do not vendor its large frameworks
+addons/godot-sqlite/bin/*.ios.*.xcframework/
+
 # Local headless smoke-test artifacts
 .kimi/smoke/
 addons/godot-sqlite/bin/~libgdsqlite.windows.template_debug.x86_64.dll

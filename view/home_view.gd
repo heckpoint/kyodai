@@ -13,6 +13,8 @@ var _is_scanning: bool = false
 # prevent overlapping count queries from startup paths (database_ready,
 # on_view_show, rebuild_grid) running in quick succession.
 var _total_count_load_pending: bool = false
+var _total_count_callbacks: Array[Callable] = []
+var _total_count_trailing: Dictionary = {}
 
 # Last total-games value we logged; used to avoid repeating identical debug lines.
 var _last_logged_total_games: int = -1
@@ -147,6 +149,17 @@ func _exit_tree() -> void:
 		UIManager.modal_item_selected.disconnect(_on_modal_item_selected)
 
 func _load_total_count(preserve_cache: bool = false, trigger_scan_if_empty: bool = true, on_complete: Callable = Callable(), reload_steam: bool = true):
+	if on_complete.is_valid():
+		_total_count_callbacks.append(on_complete)
+	if _total_count_load_pending:
+		# Preserve invalidations that arrive during the active query. A false
+		# preserve_cache always wins; Steam reload and empty-scan are sticky.
+		_total_count_trailing = {
+			"preserve_cache": bool(_total_count_trailing.get("preserve_cache", true)) and preserve_cache,
+			"trigger_scan_if_empty": bool(_total_count_trailing.get("trigger_scan_if_empty", false)) or trigger_scan_if_empty,
+			"reload_steam": bool(_total_count_trailing.get("reload_steam", false)) or reload_steam,
+		}
+		return
 	var load_start_us := Time.get_ticks_usec()
 
 	_is_loading = true
@@ -173,8 +186,7 @@ func _load_total_count(preserve_cache: bool = false, trigger_scan_if_empty: bool
 		_total_count_load_pending = false
 		if not is_instance_valid(games_grid):
 			_is_loading = false
-			if on_complete.is_valid():
-				on_complete.call()
+			_finish_total_count_callbacks()
 			return
 
 		_db_games_count = count
@@ -207,8 +219,7 @@ func _load_total_count(preserve_cache: bool = false, trigger_scan_if_empty: bool
 				if DEBUG_LOG: print("[DEBUG] NOT triggering scan because trigger_scan_if_empty=false")
 		_is_loading = false
 		if DEBUG_LOG: print("[HomeView] _load_total_count total elapsed_us=", Time.get_ticks_usec() - load_start_us)
-		if on_complete.is_valid():
-			on_complete.call()
+		_finish_total_count_callbacks()
 		return
 
 	# Fallback: DB not ready yet, query total count asynchronously.
@@ -221,8 +232,7 @@ func _load_total_count(preserve_cache: bool = false, trigger_scan_if_empty: bool
 			# null when the queue dropped the task (overflow).
 			if count == null or not is_instance_valid(games_grid):
 				_is_loading = false
-				if on_complete.is_valid():
-					on_complete.call()
+				_finish_total_count_callbacks()
 				return
 
 			_db_games_count = count
@@ -251,10 +261,22 @@ func _load_total_count(preserve_cache: bool = false, trigger_scan_if_empty: bool
 				else:
 					if DEBUG_LOG: print("[DEBUG] NOT triggering scan because trigger_scan_if_empty=false")
 			_is_loading = false
-			if on_complete.is_valid():
-				on_complete.call()
+			_finish_total_count_callbacks()
 	)
 	if DEBUG_LOG: print("[HomeView] _load_total_count async queued elapsed_us=", Time.get_ticks_usec() - load_start_us)
+
+func _finish_total_count_callbacks() -> void:
+	if not _total_count_trailing.is_empty():
+		var next := _total_count_trailing
+		_total_count_trailing.clear()
+		_load_total_count(next.preserve_cache, next.trigger_scan_if_empty, Callable(), next.reload_steam)
+		return
+	# Coalesced callbacks run only after the freshest requested load completes.
+	var callbacks := _total_count_callbacks.duplicate()
+	_total_count_callbacks.clear()
+	for callback in callbacks:
+		if callback.is_valid():
+			callback.call()
 
 func _load_steam_games() -> void:
 	"""Load and cache Steam games for proper merging."""
@@ -487,7 +509,7 @@ func rebuild_grid(refresh_effects: bool = false, preserve_data: bool = true) -> 
 			if not _total_count_load_pending:
 				_load_total_count(false, false)
 
-func _on_download_completed(_item_id: String, success: bool, _message: String):
+func _on_download_completed(item_id: String, success: bool, _message: String):
 	# During an update-all session, emulator downloads complete in bursts and
 	# each one would rebuild the whole grid - the session's
 	# update_session_finished signal triggers one rebuild at the end instead.
@@ -497,6 +519,10 @@ func _on_download_completed(_item_id: String, success: bool, _message: String):
 	# preserve_cache=false: a download changes the data model, so the merged
 	# DB+Steam cache must be rebuilt or the new game never materializes.
 	if success:
+		var item = SystemManager.download.get_item(item_id)
+		# Null items are the already-on-disk synthetic completion fallback.
+		if item and item.type != "game":
+			return
 		_load_total_count(false, false)
 
 func _on_update_session_finished(_succeeded: Array, _failed: Array):
@@ -530,6 +556,8 @@ func _prefetch_first_page_deferred() -> void:
 func _on_database_failed(_error: String):
 	_is_loading = false
 	_total_count_load_pending = false
+	_total_count_trailing.clear()
+	_finish_total_count_callbacks()
 
 func _on_game_launched(game: GameResource):
 	"""Called when a game is launched - refresh grid to resort by last_played."""

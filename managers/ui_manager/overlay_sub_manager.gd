@@ -38,6 +38,28 @@ var _root_control: Control = null
 
 func _ready():
 	ui_manager = get_parent()
+	if DataManager:
+		if not DataManager.game_updated.is_connected(_on_prepared_game_updated):
+			DataManager.game_updated.connect(_on_prepared_game_updated)
+		if not DataManager.sync_completed.is_connected(_on_prepared_sync_completed):
+			DataManager.sync_completed.connect(_on_prepared_sync_completed)
+		if DataManager.user_props:
+			if not DataManager.user_props.game_props_updated.is_connected(_on_prepared_game_updated):
+				DataManager.user_props.game_props_updated.connect(_on_prepared_game_updated)
+			if not DataManager.user_props.favourites_synced.is_connected(_on_prepared_favourites_synced):
+				DataManager.user_props.favourites_synced.connect(_on_prepared_favourites_synced)
+
+func _on_prepared_game_updated(game: GameResource) -> void:
+	if _game_details_sheet and game and game.romm_id == _game_details_sheet._prepared_romm_id:
+		_game_details_sheet.clear_prepared_game()
+
+func _on_prepared_sync_completed(success: bool, _message: String) -> void:
+	if success and _game_details_sheet:
+		_game_details_sheet.clear_prepared_game()
+
+func _on_prepared_favourites_synced(success: bool) -> void:
+	if success and _game_details_sheet:
+		_game_details_sheet.clear_prepared_game()
 
 func setup(root_control: Control) -> void:
 	_root_control = root_control
@@ -597,7 +619,7 @@ func show_game_context_menu(romm_id: int, anchor: Control, show_delete: bool = t
 
 	# Start preloading heavy details while the menu is open.
 	if _game_details_sheet:
-		_game_details_sheet.prepare_for_game(romm_id)
+		_game_details_sheet.prepare_for_game(romm_id, game)
 
 	return show_context_menu(items, anchor, {"romm_id": romm_id})
 
@@ -625,13 +647,19 @@ func is_modal_open() -> bool:
 
 func show_game_details(romm_id: int) -> void:
 	"""Show the game details bottom sheet for a specific game."""
-	var game = DataManager.get_game_by_id(romm_id)
+	var game: GameResource = null
+	if _game_details_sheet:
+		game = _game_details_sheet.get_prepared_game(romm_id)
+	if not game:
+		game = DataManager.get_game_by_id(romm_id)
 	if not game:
 		push_warning("[OverlayManager] Cannot show details - game not found: ", romm_id)
 		return
 
 	_ensure_game_details_sheet()
 	_game_details_sheet.show_for_game(game)
+	# The full resource is no longer needed; the sheet now owns its current game.
+	_game_details_sheet.clear_prepared_game()
 	# Pin the restore target to the context menu's anchor (the summoning card)
 	# so ui_cancel returns focus to the card. The explicit target survives
 	# show_overlay()'s auto-capture (M3Overlay._explicit_restore_target).
@@ -707,6 +735,16 @@ func _release_overlays() -> void:
 func _exit_tree() -> void:
 	M3Overlay.sizing_viewport_resolver = Callable()
 	M3Overlay.chrome_top_inset_resolver = Callable()
+	if DataManager:
+		if DataManager.game_updated.is_connected(_on_prepared_game_updated):
+			DataManager.game_updated.disconnect(_on_prepared_game_updated)
+		if DataManager.sync_completed.is_connected(_on_prepared_sync_completed):
+			DataManager.sync_completed.disconnect(_on_prepared_sync_completed)
+		if DataManager.user_props:
+			if DataManager.user_props.game_props_updated.is_connected(_on_prepared_game_updated):
+				DataManager.user_props.game_props_updated.disconnect(_on_prepared_game_updated)
+			if DataManager.user_props.favourites_synced.is_connected(_on_prepared_favourites_synced):
+				DataManager.user_props.favourites_synced.disconnect(_on_prepared_favourites_synced)
 	if SystemManager.display and SystemManager.display.viewport_size_changed.is_connected(_broadcast_viewport_settled):
 		SystemManager.display.viewport_size_changed.disconnect(_broadcast_viewport_settled)
 	_release_overlays()

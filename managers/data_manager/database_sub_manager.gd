@@ -1835,6 +1835,11 @@ func get_games_by_platform(platform_slug: String, filters: Dictionary = {}) -> A
 	return games
 
 
+## Grid hydration excludes large detail-only blobs. _row_to_game supplies safe
+## defaults for these fields; opening Details still uses get_game_by_id()'s full
+## row, including description/screenshots/provider_ids/igdb_metadata.
+const _GRID_COLUMNS := "id, romm_id, title, platform, platform_slug, cover_url, cover_path, cover_primary_color, cover_secondary_color, cover_tertiary_color, cover_colors_version, file_name, file_path, file_size, has_local_copy, last_updated, genres, rating, release_date, siblings, selected_sibling_id, is_master_entry, downloaded_sibling_ids, has_cover_art, last_played, play_seconds, status, now_playing, backlogged, hidden, hidden_from_home, is_favorite, title_id, save_id, save_usage, cover_group_id, cover_group_master, igdb_id, m3u_path, unwrapped"
+
 ## Columns for shuffle fetches: everything except the large description/
 ## screenshots blobs, whose per-row JSON parsing dominates bag-prep cost.
 ## _row_to_game tolerates the missing columns.
@@ -2037,10 +2042,10 @@ func get_games_paginated(offset: int, limit: int, sort_field: String = "title", 
 	var bindings: Array = []
 
 	if platform_slug.is_empty():
-		query = "SELECT * FROM games WHERE 1=1" + _get_is_master_entry_clause() + _get_has_cover_art_clause() + filter_parts[0] + " AND cover_group_master = 1 ORDER BY %s %s LIMIT ? OFFSET ?" % [safe_sort_field, order]
+		query = "SELECT " + _GRID_COLUMNS + " FROM games WHERE 1=1" + _get_is_master_entry_clause() + _get_has_cover_art_clause() + filter_parts[0] + " AND cover_group_master = 1 ORDER BY %s %s LIMIT ? OFFSET ?" % [safe_sort_field, order]
 		bindings = filter_parts[1] + [limit, offset]
 	else:
-		query = "SELECT * FROM games WHERE platform_slug = ?" + _get_is_master_entry_clause() + _get_has_cover_art_clause() + filter_parts[0] + " AND cover_group_master = 1 ORDER BY %s %s LIMIT ? OFFSET ?" % [safe_sort_field, order]
+		query = "SELECT " + _GRID_COLUMNS + " FROM games WHERE platform_slug = ?" + _get_is_master_entry_clause() + _get_has_cover_art_clause() + filter_parts[0] + " AND cover_group_master = 1 ORDER BY %s %s LIMIT ? OFFSET ?" % [safe_sort_field, order]
 		bindings = [platform_slug] + filter_parts[1] + [limit, offset]
 
 	var query_result = query_array(query, bindings)
@@ -2240,11 +2245,17 @@ func get_random_game() -> GameResource:
 
 # ==================== COLLECTIONS ====================
 
-func save_collection(collection: Dictionary) -> void:
+func save_collection(collection: Dictionary) -> bool:
 	"""Insert or update a collection synced from RomM."""
 	if not _is_db_ready:
-		return
-	query_bool("""
+		return false
+	lock()
+	var success := save_collection_unlocked(collection)
+	unlock()
+	return success
+
+func save_collection_unlocked(collection: Dictionary) -> bool:
+	return query_bool_unlocked("""
 		INSERT OR REPLACE INTO collections (romm_id, name, description, is_public, is_favorite, rom_count, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 	""", [
@@ -2282,24 +2293,37 @@ func get_favorite_collection_id() -> int:
 	return 0
 
 
-func add_collection_roms(collection_id: int, rom_ids: Array) -> void:
+func add_collection_roms(collection_id: int, rom_ids: Array) -> bool:
 	"""Link ROMs to a collection."""
 	if not _is_db_ready:
-		return
+		return false
 	if rom_ids.is_empty():
-		return
+		return true
 	lock()
-	for rom_id in rom_ids:
-		query_bool_unlocked("INSERT OR IGNORE INTO collection_roms (collection_id, romm_id) VALUES (?, ?)", [collection_id, rom_id])
+	var success := add_collection_roms_unlocked(collection_id, rom_ids)
 	unlock()
+	return success
+
+func add_collection_roms_unlocked(collection_id: int, rom_ids: Array) -> bool:
+	var success := true
+	for rom_id in rom_ids:
+		if not query_bool_unlocked("INSERT OR IGNORE INTO collection_roms (collection_id, romm_id) VALUES (?, ?)", [collection_id, rom_id]):
+			success = false
+	return success
 
 
 func clear_all_collections() -> void:
 	"""Delete all collections and their ROM links (used before a full re-sync)."""
 	if not _is_db_ready:
 		return
-	query_bool("DELETE FROM collection_roms")
-	query_bool("DELETE FROM collections")
+	lock()
+	clear_all_collections_unlocked()
+	unlock()
+
+func clear_all_collections_unlocked() -> bool:
+	var links_deleted := query_bool_unlocked("DELETE FROM collection_roms")
+	var collections_deleted := query_bool_unlocked("DELETE FROM collections")
+	return links_deleted and collections_deleted
 
 
 func delete_collection(romm_id: int) -> void:

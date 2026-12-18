@@ -8,6 +8,7 @@ class_name UserPropsSubManager
 ## fails (offline etc.).
 
 signal game_props_updated(game: GameResource)
+signal favourites_synced(success: bool)
 
 var data_manager: Node
 
@@ -86,15 +87,34 @@ func sync_favourites(callback: Callable = Callable()) -> void:
 		if callback.is_valid():
 			callback.call(false)
 		return
+	# Always execute the complete write sequence on the DB worker. The public
+	# callback and prepared-details invalidation run only after it commits.
+	if MemorySubManager.is_db_thread():
+		var worker_success := _sync_favourites_worker()
+		MemorySubManager.queue_main_thread_callback(func():
+			if callback.is_valid():
+				callback.call(worker_success)
+			if worker_success:
+				favourites_synced.emit(true)
+		)
+		return
+	MemorySubManager.queue_db_task(
+		func(): return _sync_favourites_worker(),
+		func(success: bool):
+			if callback.is_valid():
+				callback.call(success)
+			if success:
+				favourites_synced.emit(true)
+	)
+
+func _sync_favourites_worker() -> bool:
 	var fav_id = data_manager.database.get_favorite_collection_id()
 	if fav_id == 0:
 		print("[UserPropsSubManager] sync_favourites: no favorites collection in local DB - skipping")
-		if callback.is_valid():
-			callback.call(false)
-		return
+		return false
 	_favourites_collection_id = fav_id
-	data_manager.database.set_all_favorites(data_manager.database.get_romm_ids_for_collection(fav_id))
-	# Re-apply locally queued favorite changes so pending offline edits win
+	var success: bool = data_manager.database.set_all_favorites(data_manager.database.get_romm_ids_for_collection(fav_id))
+	# Re-apply locally queued favorite changes so pending offline edits win.
 	for entry in data_manager.database.get_pending_props_sync():
 		if entry["kind"] == "fav":
 			var fav: bool = entry["payload"].get("favorite", false)
@@ -103,8 +123,7 @@ func sync_favourites(callback: Callable = Callable()) -> void:
 				data_manager.database.add_collection_roms(fav_id, [entry["romm_id"]])
 			else:
 				data_manager.database.remove_collection_rom(fav_id, entry["romm_id"])
-	if callback.is_valid():
-		callback.call(true)
+	return success
 
 
 ## Resolve the favorites collection id: memory cache, then the locally synced

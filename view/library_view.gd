@@ -864,6 +864,9 @@ func _on_download_completed(item_id: String, success: bool, _message: String):
 	if not success or not DataManager or not DataManager.is_database_ready():
 		return
 	var item = SystemManager.download.get_item(item_id)
+	# Null items are the already-on-disk synthetic completion fallback.
+	if item and item.type != "game":
+		return
 	if item and item.game_resource:
 		games_grid.update_cached_game(item.game_resource)
 		_on_game_updated(item.game_resource)

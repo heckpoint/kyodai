@@ -306,7 +306,9 @@ func sync_enabled_platforms(callback: Callable = Callable(), force_full_sync: bo
 	if SystemManager.audio:
 		SystemManager.audio.play_loop_while("loading", _is_sync_active, 0.0, SYNC_LOOP_MAX_PLAYS)
 
-	# Reset sync state
+	# Reset sync state. Totals are valid only for this sync generation; a failed
+	# pre-calc must force a fresh reconcile probe instead of reusing stale data.
+	_precalc_platform_totals.clear()
 	_sync_current = 0
 	_sync_total = 0
 	_sync_covers_total = 0
@@ -553,6 +555,9 @@ func _run_sync_threaded(enabled_platforms: Array, disabled_platforms: Array[Stri
 				continue
 
 			var total = int(result.data.get("total", 0))
+			if _sync_current_offset == 0 and _sync_current_updated_after == "":
+				# An unfiltered first page is also the authoritative reconcile total.
+				_precalc_platform_totals[str(platform_id)] = total
 			var items = result.data.get("items", [])
 
 			if total == 0 or items.size() == 0:
@@ -1094,13 +1099,18 @@ func _reconcile_platform_deletions_count_checked(platform_slug: String, platform
 
 	Count equality can mask a same-window add+delete pair; the weekly full
 	sync remains the backstop for that case."""
-	var probe = SystemManager.network.fetch_games_sync(str(platform_id), 0, 1, "")
-	if not probe.success:
-		if DEBUG_LOG: print("[SyncThread] Incremental reconcile probe failed for %s - skipping" % platform_slug)
-		return 0
-	var server_total := int(probe.data.get("total", -1))
+	# Reuse the unfiltered first-page total discovered during startup. Only
+	# probe again when that platform's pre-calculation failed or was unavailable.
+	var server_total := int(_precalc_platform_totals.get(str(platform_id), -1))
 	if server_total < 0:
-		return 0
+		var probe = SystemManager.network.fetch_games_sync(str(platform_id), 0, 1, "")
+		if not probe.success:
+			if DEBUG_LOG: print("[SyncThread] Incremental reconcile probe failed for %s - skipping" % platform_slug)
+			return 0
+		server_total = int(probe.data.get("total", -1))
+		if server_total < 0:
+			return 0
+		_precalc_platform_totals[str(platform_id)] = server_total
 
 	var local_count = _wait_for_async(func(callback: Callable):
 		MemorySubManager.queue_db_task(
@@ -1421,14 +1431,27 @@ func _delete_server_removed_games(platform_slug: String, doomed: Array) -> Dicti
 				rebuilt_groups[group_key] = true
 				db.refresh_group_download_cache_unlocked(member_ids)
 
-	# Cover files are only safe to delete when no surviving game references them
-	var cover_urls: Array = []
+	# Cover files are only safe to delete when no surviving game references them.
+	# Deduplicate candidates and resolve all surviving references in bounded IN
+	# batches rather than issuing one SELECT per deleted row.
+	var candidates: Array[String] = []
+	var candidate_set: Dictionary = {}
 	for row in doomed:
 		var url := str(row.get("cover_url", ""))
-		if url == "":
-			continue
-		var still_used = db.query_array_unlocked("SELECT 1 FROM games WHERE cover_url = ? LIMIT 1", [url])
-		if still_used.is_empty():
+		if url != "" and not candidate_set.has(url):
+			candidate_set[url] = true
+			candidates.append(url)
+	var still_used: Dictionary = {}
+	const COVER_QUERY_BATCH_SIZE := 500
+	for start in range(0, candidates.size(), COVER_QUERY_BATCH_SIZE):
+		var batch := candidates.slice(start, mini(start + COVER_QUERY_BATCH_SIZE, candidates.size()))
+		var placeholders := ", ".join(batch.map(func(_url): return "?"))
+		var rows: Array = db.query_array_unlocked("SELECT DISTINCT cover_url FROM games WHERE cover_url IN (%s)" % placeholders, batch)
+		for row in rows:
+			still_used[str(row.get("cover_url", ""))] = true
+	var cover_urls: Array = []
+	for url in candidates:
+		if not still_used.has(url):
 			cover_urls.append(url)
 
 	db.query_bool_unlocked("COMMIT")

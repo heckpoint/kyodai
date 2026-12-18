@@ -55,36 +55,64 @@ func sync_collections(callback: Callable = Callable()) -> void:
 		# Persist on the DB worker: the write burst (clear + re-save every
 		# collection + re-apply pending adds) is synchronous SQLite work that
 		# previously ran inline on the main thread right at startup.
-		var db_work := func():
-			data_manager.database.clear_all_collections()
+		var db_work := func() -> bool:
+			# Fetch pending rows before taking the mutex: their reader locks too.
+			var pending_props: Array[Dictionary] = data_manager.database.get_pending_props_sync()
+			data_manager.database.lock()
+			var success: bool = data_manager.database.query_bool_unlocked("BEGIN IMMEDIATE TRANSACTION")
+			if not success:
+				data_manager.database.unlock()
+				return false
+			success = data_manager.database.clear_all_collections_unlocked()
 			for collection in collections:
-				_save_collection(collection)
+				if not _save_collection_unlocked(collection):
+					success = false
 
-			# Re-apply locally queued collection adds so pending offline edits win
-			for entry in data_manager.database.get_pending_props_sync():
+			# Re-apply locally queued collection adds so pending offline edits win.
+			for entry in pending_props:
 				var kind := str(entry["kind"])
 				if kind.begins_with(COLLECTION_ADD_KIND_PREFIX):
-					data_manager.database.add_collection_roms(int(kind.split(":")[1]), [entry["romm_id"]])
+					if not data_manager.database.add_collection_roms_unlocked(int(kind.split(":")[1]), [entry["romm_id"]]):
+						success = false
+			if success:
+				success = data_manager.database.query_bool_unlocked("COMMIT")
+			if not success:
+				data_manager.database.query_bool_unlocked("ROLLBACK")
+			data_manager.database.unlock()
+			return success
 
-		var db_done := func(_r):
+		var db_done := func(success: Variant):
 			_is_syncing = false
-			print("[CollectionSubManager] Synced %d collections" % collections.size())
-			if callback.is_valid():
-				callback.call(true, "Synced %d collections" % collections.size())
-			collections_synced.emit(true, "Synced %d collections" % collections.size())
+			if success == true:
+				print("[CollectionSubManager] Synced %d collections" % collections.size())
+				if callback.is_valid():
+					callback.call(true, "Synced %d collections" % collections.size())
+				collections_synced.emit(true, "Synced %d collections" % collections.size())
+			else:
+				push_error("[CollectionSubManager] Collection transaction failed; changes were rolled back")
+				if callback.is_valid():
+					callback.call(false, "Collection transaction failed")
+				collections_synced.emit(false, "Collection transaction failed")
 
 		if MemorySubManager.is_shutting_down():
-			db_work.call()
-			db_done.call(null)
+			db_done.call(db_work.call())
 		else:
 			MemorySubManager.queue_db_task(db_work, db_done)
 	)
 
 
-func _save_collection(collection: Dictionary) -> void:
+## Mutex-safe entry point for standalone callers (e.g. favorite creation).
+func _save_collection(collection: Dictionary) -> bool:
+	data_manager.database.lock()
+	var success := _save_collection_unlocked(collection)
+	data_manager.database.unlock()
+	return success
+
+## Caller must hold the database mutex (the full collection transaction does).
+func _save_collection_unlocked(collection: Dictionary) -> bool:
 	var id: int = collection.get("id", 0)
 	if id == 0:
-		return
+		return true
 
 	var collection_name: String = collection.get("name", "")
 	var is_favorite: bool = collection.get("is_favorite", false)
@@ -95,9 +123,9 @@ func _save_collection(collection: Dictionary) -> void:
 		if is_favorite:
 			collection_name = "Favourites"
 		else:
-			return
+			return true
 
-	data_manager.database.save_collection({
+	var saved: bool = data_manager.database.save_collection_unlocked({
 		"id": id,
 		"name": collection_name,
 		"description": collection.get("description", ""),
@@ -108,7 +136,8 @@ func _save_collection(collection: Dictionary) -> void:
 	})
 
 	var rom_ids = collection.get("rom_ids", []) as Array
-	data_manager.database.add_collection_roms(id, rom_ids)
+	var links_saved: bool = data_manager.database.add_collection_roms_unlocked(id, rom_ids)
+	return saved and links_saved
 
 
 func get_collections() -> Array[Dictionary]:

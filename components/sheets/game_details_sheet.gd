@@ -117,6 +117,7 @@ func _init():
 
 # Preloaded data while a context menu is open.
 var _prepared_romm_id: int = 0
+var _prepared_game: GameResource = null
 var _cover_load_generation: int = 0
 var _cover_retry_count: int = 0
 var _prepared_cover: Texture2D = null
@@ -1714,12 +1715,19 @@ func _prepare_for_show(game: GameResource) -> void:
 	_apply_responsive_layout()
 	await set_game(game)
 
-func prepare_for_game(romm_id: int) -> void:
-	"""Preload heavy details while the context menu is open."""
-	var game: GameResource = DataManager.get_game_by_id(romm_id)
-	if not game:
-		return
+func get_prepared_game(romm_id: int) -> GameResource:
+	return _prepared_game if _prepared_romm_id == romm_id else null
 
+func clear_prepared_game() -> void:
+	_prepared_game = null
+
+func prepare_for_game(romm_id: int, game: GameResource = null) -> void:
+	"""Preload heavy details while the context menu is open, reusing the full
+	resource already fetched for that menu when available."""
+	_prepared_game = game if game else DataManager.get_game_by_id(romm_id)
+	if not _prepared_game:
+		return
+	game = _prepared_game
 	_prepared_romm_id = romm_id
 	_prepared_cover = null
 

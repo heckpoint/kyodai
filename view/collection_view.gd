@@ -18,6 +18,11 @@ var _is_loading: bool = false
 # One-shot guard: the manual is_database_ready() path and the database_ready
 # signal can both fire for the same view.
 var _database_ready_handled: bool = false
+var _total_count_load_pending: bool = false
+var _collection_reload_scheduled: bool = false
+var _scheduled_preserve_cache: bool = false
+var _total_count_reload_dirty: bool = false
+var _trailing_preserve_cache: bool = false
 
 func _exit_tree() -> void:
 	_disconnect_signals()
@@ -147,7 +152,7 @@ func _on_sync_completed(success: bool, _message: String) -> void:
 		# appear/change with a collections sync; re-resolve so a view stuck
 		# at id 0 recovers.
 		_refresh_favorites_collection_id()
-	_load_total_count(false)
+	_schedule_total_count_reload(false)
 
 func _on_collections_synced(success: bool, _message: String) -> void:
 	# Collections re-sync after a library sync; membership and the favorites
@@ -156,29 +161,62 @@ func _on_collections_synced(success: bool, _message: String) -> void:
 		return
 	if favorites_mode:
 		_refresh_favorites_collection_id()
-	_load_total_count(false)
+	_schedule_total_count_reload(false)
+
+func _schedule_total_count_reload(preserve_cache: bool) -> void:
+	if _collection_reload_scheduled:
+		_scheduled_preserve_cache = _scheduled_preserve_cache and preserve_cache
+		return
+	_scheduled_preserve_cache = preserve_cache
+	_collection_reload_scheduled = true
+	call_deferred("_run_scheduled_total_count_reload")
+
+func _run_scheduled_total_count_reload() -> void:
+	_collection_reload_scheduled = false
+	_load_total_count(_scheduled_preserve_cache)
+	_scheduled_preserve_cache = false
 
 func _on_setting_changed(_value: Variant, setting: SettingsVar) -> void:
 	if setting.property_name in ["hide_games_without_covers", "fold_romm_siblings"]:
 		_load_total_count(false)
 
 func _load_total_count(preserve_cache: bool = false) -> void:
-	if not platform_slug.is_empty():
-		_load_platform_total_count(preserve_cache)
+	if _total_count_load_pending:
+		if not _total_count_reload_dirty:
+			_trailing_preserve_cache = preserve_cache
+		else:
+			_trailing_preserve_cache = _trailing_preserve_cache and preserve_cache
+		_total_count_reload_dirty = true
 		return
-	if collection_id == 0:
+	_total_count_load_pending = true
+	var requested_collection_id := collection_id
+	var requested_platform_slug := platform_slug
+	if not requested_platform_slug.is_empty():
+		_load_platform_total_count(preserve_cache, requested_collection_id, requested_platform_slug)
+		return
+	if requested_collection_id == 0:
+		_total_count_load_pending = false
 		if favorites_mode:
 			_total_games = 0
 			if games_grid:
 				games_grid.set_total_count(0)
 		return
 	_is_loading = true
-	
+
 	MemorySubManager.queue_db_task(
 		func():
-			var count = DataManager.get_games_for_collection_count(collection_id)
+			var count = DataManager.get_games_for_collection_count(requested_collection_id)
 			return count,
 		func(count):
+			_total_count_load_pending = false
+			if requested_collection_id != collection_id or requested_platform_slug != platform_slug:
+				var reload_preserve := _trailing_preserve_cache if _total_count_reload_dirty else preserve_cache
+				_total_count_reload_dirty = false
+				_trailing_preserve_cache = false
+				_load_total_count(reload_preserve)
+				return
+			if _run_trailing_total_count_reload():
+				return
 			# null when the queue dropped the task (overflow).
 			if count == null or not is_instance_valid(games_grid):
 				_is_loading = false
@@ -189,14 +227,32 @@ func _load_total_count(preserve_cache: bool = false) -> void:
 			_is_loading = false
 	)
 
-func _load_platform_total_count(preserve_cache: bool = false) -> void:
+func _run_trailing_total_count_reload() -> bool:
+	if not _total_count_reload_dirty:
+		return false
+	var preserve := _trailing_preserve_cache
+	_total_count_reload_dirty = false
+	_trailing_preserve_cache = false
+	_load_total_count(preserve)
+	return true
+
+func _load_platform_total_count(preserve_cache: bool = false, requested_collection_id: int = 0, requested_platform_slug: String = "") -> void:
 	_is_loading = true
 
 	MemorySubManager.queue_db_task(
 		func():
-			var count = DataManager.get_total_games_count(platform_slug)
+			var count = DataManager.get_total_games_count(requested_platform_slug)
 			return count,
 		func(count):
+			_total_count_load_pending = false
+			if requested_collection_id != collection_id or requested_platform_slug != platform_slug:
+				var reload_preserve := _trailing_preserve_cache if _total_count_reload_dirty else preserve_cache
+				_total_count_reload_dirty = false
+				_trailing_preserve_cache = false
+				_load_total_count(reload_preserve)
+				return
+			if _run_trailing_total_count_reload():
+				return
 			# null when the queue dropped the task (overflow).
 			if count == null or not is_instance_valid(games_grid):
 				_is_loading = false
