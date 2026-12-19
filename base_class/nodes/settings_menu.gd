@@ -237,6 +237,9 @@ func clear_controls() -> void:
 	_visibility_rules.clear()
 	_dense_fields.clear()
 	_dense_buttons.clear()
+	_label_blocks.clear()
+	_trailing_controls.clear()
+	_sections.clear()
 	_current_section = null
 
 func refresh_all_control_values() -> void:

@@ -27,6 +27,17 @@ class ImageTaskResult:
 	func is_cancelled() -> bool:
 		return status == Status.CANCELLED
 
+## Holds _lazy_thread_mutex for the caller's lexical lifetime. Queue producers
+## use this after pool initialization so shutdown cannot begin mid-publication.
+class LazyTaskGate:
+	var _mutex: Mutex
+	func _init(mutex: Mutex) -> void:
+		_mutex = mutex
+		_mutex.lock()
+	func _notification(what: int) -> void:
+		if what == NOTIFICATION_PREDELETE and _mutex:
+			_mutex.unlock()
+
 # ============================================================================
 # THREAD MANAGEMENT (from thread_manager.gd)
 # ============================================================================
@@ -50,6 +61,7 @@ var _extraction_mutex: Mutex
 var _download_mutex: Mutex
 var _os_execute_mutex: Mutex
 var _sync_mutex: Mutex
+var _lazy_thread_mutex: Mutex
 var _db_semaphore: Semaphore
 var _image_semaphore: Semaphore
 var _extraction_semaphore: Semaphore
@@ -57,6 +69,7 @@ var _download_semaphore: Semaphore
 var _os_execute_semaphore: Semaphore
 var _sync_semaphore: Semaphore
 var _exit_flag: bool = false
+var _shutdown_complete: bool = false
 var _image_task_counter: int = 0
 var _image_tasks: Dictionary = {}
 var _inflight_image_callbacks: Dictionary[String, Array] = {}
@@ -223,7 +236,7 @@ var _download_batch_mutex: Mutex = Mutex.new()
 # ============================================================================
 
 func _init():
-	if _instance == null:
+	if not is_instance_valid(_instance):
 		_instance = self
 		_initialize_threads()
 
@@ -234,6 +247,7 @@ func _initialize_threads():
 	_download_mutex = Mutex.new()
 	_os_execute_mutex = Mutex.new()
 	_sync_mutex = Mutex.new()
+	_lazy_thread_mutex = Mutex.new()
 	_texture_cache_mutex = Mutex.new()
 	_lp_callback_mutex = Mutex.new()
 	_mt_callback_mutex = Mutex.new()
@@ -244,40 +258,65 @@ func _initialize_threads():
 	_os_execute_semaphore = Semaphore.new()
 	_sync_semaphore = Semaphore.new()
 
+	# DB startup work requires its worker immediately. All other pools start on
+	# their first queued task, avoiding 24 idle workers for small/headless runs.
 	_db_thread = Thread.new()
 	_db_thread.start(_db_worker)
 
-	for i in range(IMAGE_THREAD_COUNT):
-		var thread = Thread.new()
-		thread.start(_image_worker)
-		_image_threads.append(thread)
+static func _ensure_image_threads() -> void:
+	if not _instance._image_threads.is_empty():
+		return
+	_instance._lazy_thread_mutex.lock()
+	if _instance._image_threads.is_empty() and not _instance._exit_flag:
+		for i in range(IMAGE_THREAD_COUNT):
+			var thread = Thread.new()
+			thread.start(_image_worker)
+			_instance._image_threads.append(thread)
+	_instance._lazy_thread_mutex.unlock()
 
-	_extraction_thread = Thread.new()
-	_extraction_thread.start(_extraction_worker)
+static func _ensure_extraction_thread() -> void:
+	if _instance._extraction_thread != null:
+		return
+	_instance._lazy_thread_mutex.lock()
+	if _instance._extraction_thread == null and not _instance._exit_flag:
+		_instance._extraction_thread = Thread.new()
+		_instance._extraction_thread.start(_extraction_worker)
+	_instance._lazy_thread_mutex.unlock()
 
-	# Get thread count from centralized function
-	var download_thread_count = get_download_thread_count()
-	print("[SystemManager.memory] Initializing " + str(download_thread_count) + " download threads")
+static func _ensure_download_threads() -> void:
+	if not _instance._download_threads.is_empty():
+		return
+	_instance._lazy_thread_mutex.lock()
+	if _instance._download_threads.is_empty() and not _instance._exit_flag:
+		var download_thread_count = get_download_thread_count()
+		print("[SystemManager.memory] Initializing " + str(download_thread_count) + " download threads")
+		for i in range(download_thread_count):
+			var thread = Thread.new()
+			thread.start(_download_worker)
+			_instance._download_threads.append(thread)
+	_instance._lazy_thread_mutex.unlock()
 
-	for i in range(download_thread_count):
-		var thread = Thread.new()
-		thread.start(_download_worker)
-		_download_threads.append(thread)
+static func _ensure_os_execute_threads() -> void:
+	if not _instance._os_execute_threads.is_empty():
+		return
+	_instance._lazy_thread_mutex.lock()
+	if _instance._os_execute_threads.is_empty() and not _instance._exit_flag:
+		print("[SystemManager.memory] Initializing " + str(OS_EXECUTE_THREAD_COUNT) + " OS execute threads")
+		for i in range(OS_EXECUTE_THREAD_COUNT):
+			var thread = Thread.new()
+			thread.start(_os_execute_worker)
+			_instance._os_execute_threads.append(thread)
+	_instance._lazy_thread_mutex.unlock()
 
-	# Dedicated thread pool for OS.execute calls (AHK window management, etc.)
-	# This keeps short-lived shell tools off the download thread pool so long
-	# downloads don't stall process control operations.
-	print("[SystemManager.memory] Initializing " + str(OS_EXECUTE_THREAD_COUNT) + " OS execute threads")
-
-	for i in range(OS_EXECUTE_THREAD_COUNT):
-		var thread = Thread.new()
-		thread.start(_os_execute_worker)
-		_os_execute_threads.append(thread)
-
-	# Start sync thread for background metadata sync
-	print("[SystemManager.memory] Initializing sync thread")
-	_sync_thread = Thread.new()
-	_sync_thread.start(_sync_worker)
+static func _ensure_sync_thread() -> void:
+	if _instance._sync_thread != null:
+		return
+	_instance._lazy_thread_mutex.lock()
+	if _instance._sync_thread == null and not _instance._exit_flag:
+		print("[SystemManager.memory] Initializing sync thread")
+		_instance._sync_thread = Thread.new()
+		_instance._sync_thread.start(_sync_worker)
+	_instance._lazy_thread_mutex.unlock()
 
 func _ready():
 	FrameWorkScheduler.register(self, _run_memory_frame_work)
@@ -791,7 +830,7 @@ static func _extraction_worker():
 				_instance._lp_callback_mutex.unlock()
 
 static func is_shutting_down() -> bool:
-	return _instance == null or _instance._exit_flag
+	return not is_instance_valid(_instance) or _instance._exit_flag
 
 static func _download_worker():
 	while not _instance._exit_flag:
@@ -871,16 +910,19 @@ func _execute_callback(callback: Callable, result):
 ## queueing when invoked from the main thread.
 static func is_db_thread() -> bool:
 	# Thread.get_id() is a String; OS.get_thread_caller_id() is an int.
-	return _instance != null and _instance._db_thread != null \
+	return is_instance_valid(_instance) and _instance._db_thread != null \
 		and OS.get_thread_caller_id() == int(_instance._db_thread.get_id())
 
 static func queue_db_task(callable: Callable, callback: Callable = Callable()):
-	if _instance == null:
+	if not is_instance_valid(_instance):
 		push_error("[SystemManager.memory] Not initialized - cannot queue DB task")
 		return
 	# Shutdown race: async view callbacks can outlive the worker pools (e.g.
 	# the startup benchmark's instant quit). Dropping silently is correct —
 	# the app is exiting and no result will be consumed.
+	if _instance._exit_flag:
+		return
+	var _task_gate := LazyTaskGate.new(_instance._lazy_thread_mutex)
 	if _instance._exit_flag:
 		return
 
@@ -917,10 +959,14 @@ static func queue_db_task(callable: Callable, callback: Callable = Callable()):
 	_instance._db_semaphore.post()
 
 static func queue_image_task(callable: Callable, callback: Callable = Callable(), high_priority: bool = false, dedup_key: String = "") -> int:
-	if _instance == null:
+	if not is_instance_valid(_instance):
 		push_error("[SystemManager.memory] Not initialized - cannot queue image task")
 		return -1
 	# Shutdown race, same as queue_db_task.
+	if _instance._exit_flag:
+		return -1
+	_ensure_image_threads()
+	var _task_gate := LazyTaskGate.new(_instance._lazy_thread_mutex)
 	if _instance._exit_flag:
 		return -1
 
@@ -967,6 +1013,8 @@ static func queue_image_task(callable: Callable, callback: Callable = Callable()
 			"mapping_existed": mapping_found,
 			"waiters": orphaned.size(),
 		})
+		# Recursive retry must release the non-recursive publication gate first.
+		_task_gate = null
 		return queue_image_task(callable, callback, high_priority, dedup_key)
 
 	var total_size = _instance._image_high_priority_queue.size() + _instance._image_low_priority_queue.size()
@@ -1070,7 +1118,7 @@ static func queue_image_task(callable: Callable, callback: Callable = Callable()
 	return task_id
 
 static func cancel_image_task(task_id: int) -> bool:
-	if _instance == null or task_id <= 0:
+	if not is_instance_valid(_instance) or task_id <= 0:
 		return false
 
 	_instance._image_mutex.lock()
@@ -1116,7 +1164,7 @@ static func cancel_image_task(task_id: int) -> bool:
 ## run their fallback logic instead of waiting forever; pass fire_callbacks =
 ## false when the tree is being torn down. Returns the drain count.
 static func clear_pending_image_tasks(fire_callbacks: bool = true) -> int:
-	if _instance == null:
+	if not is_instance_valid(_instance):
 		return 0
 
 	_instance._image_mutex.lock()
@@ -1158,7 +1206,7 @@ static func clear_pending_image_tasks(fire_callbacks: bool = true) -> int:
 ## null callback (same contract as cancellation); pass fire_callbacks = false
 ## when the tree is being torn down. Returns the drain count.
 static func clear_pending_low_priority_image_tasks(fire_callbacks: bool = true) -> int:
-	if _instance == null:
+	if not is_instance_valid(_instance):
 		return 0
 
 	_instance._image_mutex.lock()
@@ -1198,7 +1246,7 @@ static func clear_pending_low_priority_image_tasks(fire_callbacks: bool = true) 
 ## queues. Low-priority posts were consumed by workers refusing gated work;
 ## high-priority posts may also have been consumed during priority transitions.
 static func acquire_low_priority_gate(owner_id: int) -> void:
-	if _instance == null:
+	if not is_instance_valid(_instance):
 		return
 	_instance._image_mutex.lock()
 	_instance._low_priority_gate_holders[owner_id] = true
@@ -1206,7 +1254,7 @@ static func acquire_low_priority_gate(owner_id: int) -> void:
 	_refresh_low_priority_gate()
 
 static func release_low_priority_gate(owner_id: int) -> void:
-	if _instance == null:
+	if not is_instance_valid(_instance):
 		return
 	_instance._image_mutex.lock()
 	var had: bool = _instance._low_priority_gate_holders.erase(owner_id)
@@ -1215,7 +1263,7 @@ static func release_low_priority_gate(owner_id: int) -> void:
 		_refresh_low_priority_gate()
 
 static func _refresh_low_priority_gate() -> void:
-	if _instance == null:
+	if not is_instance_valid(_instance):
 		return
 	_instance._image_mutex.lock()
 	var gated := not _instance._low_priority_gate_holders.is_empty()
@@ -1238,7 +1286,7 @@ static func _refresh_low_priority_gate() -> void:
 		})
 
 static func update_image_priority(task_id: int, high_priority: bool) -> bool:
-	if _instance == null or task_id <= 0:
+	if not is_instance_valid(_instance) or task_id <= 0:
 		return false
 
 	_instance._image_mutex.lock()
@@ -1288,7 +1336,7 @@ static func cover_cache_key(cache_path: String, max_texture_size: int) -> String
 	return "%s#%d" % [cache_path, max_texture_size]
 
 static func get_cached_texture(cache_key: String) -> Texture2D:
-	if _instance == null or cache_key == "":
+	if not is_instance_valid(_instance) or cache_key == "":
 		return null
 
 	_instance._texture_cache_mutex.lock()
@@ -1304,7 +1352,7 @@ static func get_cached_texture(cache_key: String) -> Texture2D:
 	return null
 
 static func cache_texture(cache_key: String, texture: Texture2D) -> void:
-	if _instance == null or cache_key == "" or texture == null:
+	if not is_instance_valid(_instance) or cache_key == "" or texture == null:
 		return
 
 	_instance._texture_cache_mutex.lock()
@@ -1363,7 +1411,7 @@ static func cache_texture(cache_key: String, texture: Texture2D) -> void:
 	_instance._texture_cache_mutex.unlock()
 
 static func clear_texture_cache() -> void:
-	if _instance == null:
+	if not is_instance_valid(_instance):
 		return
 	_instance._texture_cache_mutex.lock()
 	_instance._texture_cache.clear()
@@ -1376,7 +1424,7 @@ static func clear_texture_cache() -> void:
 ## Pin a texture so the LRU evictor will not drop it. Multiple callers can pin
 ## the same key (refcounted); it is only unpinned when the last caller releases.
 static func pin_texture(cache_key: String) -> void:
-	if _instance == null or cache_key == "":
+	if not is_instance_valid(_instance) or cache_key == "":
 		return
 	_instance._texture_cache_mutex.lock()
 	_instance._pinned_texture_keys[cache_key] = _instance._pinned_texture_keys.get(cache_key, 0) + 1
@@ -1384,7 +1432,7 @@ static func pin_texture(cache_key: String) -> void:
 
 
 static func unpin_texture(cache_key: String) -> void:
-	if _instance == null or cache_key == "":
+	if not is_instance_valid(_instance) or cache_key == "":
 		return
 	_instance._texture_cache_mutex.lock()
 	var refcount: int = _instance._pinned_texture_keys.get(cache_key, 0)
@@ -1454,8 +1502,18 @@ static func get_or_create_texture(cache_key: String, image: Image) -> Texture2D:
 	return texture
 
 static func queue_extraction_task(callable: Callable, callback: Callable = Callable()):
-	if _instance == null:
+	if not is_instance_valid(_instance):
 		push_error("[SystemManager.memory] Not initialized - cannot queue extraction task")
+		return
+	if _instance._exit_flag:
+		if callback.is_valid():
+			callback.call_deferred(false)
+		return
+	_ensure_extraction_thread()
+	var _task_gate := LazyTaskGate.new(_instance._lazy_thread_mutex)
+	if _instance._exit_flag:
+		if callback.is_valid():
+			callback.call_deferred(false)
 		return
 
 	_instance._extraction_mutex.lock()
@@ -1478,7 +1536,7 @@ static func queue_extraction_task(callable: Callable, callback: Callable = Calla
 ## Android. Drained via the uncapped _mt_callbacks queue ahead of the lp queue
 ## so rare, latency-critical hops (e.g. sync completion) aren't held back.
 static func queue_main_thread_callback(callback: Callable, args: Array = []):
-	if _instance == null:
+	if not is_instance_valid(_instance):
 		push_error("[SystemManager.memory] Not initialized - cannot queue main thread callback")
 		return
 	if _instance._exit_flag:
@@ -1493,8 +1551,18 @@ static func queue_main_thread_callback(callback: Callable, args: Array = []):
 ## files, parsing output) kept on the same worker. Calls back on the main
 ## thread with the callable's return value.
 static func queue_os_execute_task(callable: Callable, callback: Callable = Callable()):
-	if _instance == null:
+	if not is_instance_valid(_instance):
 		push_error("[SystemManager.memory] Not initialized - cannot queue OS execute task")
+		return
+	if _instance._exit_flag:
+		if callback.is_valid():
+			callback.call_deferred(null)
+		return
+	_ensure_os_execute_threads()
+	var _task_gate := LazyTaskGate.new(_instance._lazy_thread_mutex)
+	if _instance._exit_flag:
+		if callback.is_valid():
+			callback.call_deferred(null)
 		return
 
 	_instance._os_execute_mutex.lock()
@@ -1515,8 +1583,18 @@ static func queue_os_execute_task(callable: Callable, callback: Callable = Calla
 ## Queues an OS.execute() call to run on a dedicated background thread pool.
 ## Calls back on the main thread with {exit_code: int, output: Array[String]}.
 static func queue_os_execute(path: String, arguments: Array = [], callback: Callable = Callable()):
-	if _instance == null:
+	if not is_instance_valid(_instance):
 		push_error("[SystemManager.memory] Not initialized - cannot queue OS execute")
+		return
+	if _instance._exit_flag:
+		if callback.is_valid():
+			callback.call_deferred({"exit_code": -1, "output": []})
+		return
+	_ensure_os_execute_threads()
+	var _task_gate := LazyTaskGate.new(_instance._lazy_thread_mutex)
+	if _instance._exit_flag:
+		if callback.is_valid():
+			callback.call_deferred({"exit_code": -1, "output": []})
 		return
 
 	_instance._os_execute_mutex.lock()
@@ -1541,8 +1619,18 @@ static func queue_os_execute(path: String, arguments: Array = [], callback: Call
 ## Queues a task to the sync thread for background metadata sync
 ## This runs the entire sync orchestration off the main thread
 static func queue_sync_task(callable: Callable, callback: Callable = Callable()):
-	if _instance == null:
+	if not is_instance_valid(_instance):
 		push_error("[SystemManager.memory] Not initialized - cannot queue sync task")
+		return
+	if _instance._exit_flag:
+		if callback.is_valid():
+			callback.call_deferred(false)
+		return
+	_ensure_sync_thread()
+	var _task_gate := LazyTaskGate.new(_instance._lazy_thread_mutex)
+	if _instance._exit_flag:
+		if callback.is_valid():
+			callback.call_deferred(false)
 		return
 
 	_instance._sync_mutex.lock()
@@ -1568,7 +1656,7 @@ static func queue_parallel_downloads(
 	on_progress: Callable = Callable(),
 	on_complete: Callable = Callable()
 ) -> int:
-	if _instance == null:
+	if not is_instance_valid(_instance):
 		push_error("[SystemManager.memory] Not initialized - cannot queue parallel downloads")
 		return -1
 
@@ -1576,12 +1664,21 @@ static func queue_parallel_downloads(
 		if on_complete.is_valid():
 			on_complete.call([])
 		return -1
+	if _instance._exit_flag:
+		return -1
+	_ensure_download_threads()
+	if _instance._exit_flag:
+		return -1
 
 	var batch = DownloadBatch.new(items, process_item, on_progress, on_complete)
 
+	var _registration_gate := LazyTaskGate.new(_instance._lazy_thread_mutex)
+	if _instance._exit_flag:
+		return -1
 	_instance._download_batch_mutex.lock()
 	_instance._download_batches[batch.id] = batch
 	_instance._download_batch_mutex.unlock()
+	_registration_gate = null
 
 	# Queue all items to the download thread pool
 	for i in range(items.size()):
@@ -1594,10 +1691,18 @@ static func queue_parallel_downloads(
 		while _instance._download_queue.size() >= MAX_DOWNLOAD_QUEUE_SIZE:
 			_instance._download_mutex.unlock()
 			await _instance.get_tree().create_timer(0.01).timeout
-			if _instance == null or _instance._exit_flag:
+			if not is_instance_valid(_instance) or _instance._exit_flag:
+				if is_instance_valid(_instance):
+					cancel_download_batch(batch.id)
 				return -1
 			_instance._download_mutex.lock()
 
+		# Gate only the publication itself; never hold it across the await above.
+		var _task_gate := LazyTaskGate.new(_instance._lazy_thread_mutex)
+		if _instance._exit_flag:
+			_instance._download_mutex.unlock()
+			cancel_download_batch(batch.id)
+			return -1
 		_instance._download_queue.append({
 			"callable": func():
 				return process_item.call(item, index),
@@ -1645,7 +1750,7 @@ static func _on_download_chunk_complete(batch_id: int, index: int, result):
 		on_complete.call(final_results)
 
 static func cancel_download_batch(batch_id: int) -> bool:
-	if _instance == null:
+	if not is_instance_valid(_instance):
 		return false
 
 	_instance._download_batch_mutex.lock()
@@ -1662,9 +1767,12 @@ static func cancel_download_batch(batch_id: int) -> bool:
 	return cancelled
 
 static func shutdown():
-	if _instance == null:
+	if not is_instance_valid(_instance) or _instance._shutdown_complete:
 		return
+	_instance._shutdown_complete = true
+	_instance._lazy_thread_mutex.lock()
 	_instance._exit_flag = true
+	_instance._lazy_thread_mutex.unlock()
 
 	# Clear all pending work so threads don't start new tasks after waking.
 	_instance._db_mutex.lock()
@@ -1718,7 +1826,8 @@ static func shutdown():
 	_instance._db_thread.wait_to_finish()
 	for thread in _instance._image_threads:
 		thread.wait_to_finish()
-	_instance._extraction_thread.wait_to_finish()
+	if _instance._extraction_thread:
+		_instance._extraction_thread.wait_to_finish()
 	for thread in _instance._download_threads:
 		thread.wait_to_finish()
 	for thread in _instance._os_execute_threads:
@@ -1732,7 +1841,8 @@ static func shutdown():
 	GameCard.clear_platform_icon_cache()
 	CardMediaLoader.clear_failed_downloads()
 	EffectStack.clear_script_cache()
-	_instance = null
+	# Keep _instance alive for late producers: they observe _exit_flag instead
+	# of dereferencing a null manager while shutdown completes.
 
 # ============================================================================
 # BATCH SCHEDULING (NEW)
@@ -1749,7 +1859,7 @@ static func start_batch(
 	on_complete: Callable = Callable(),
 	frame_budget_us: int = 0
 ) -> int:
-	if _instance == null:
+	if not is_instance_valid(_instance):
 		push_error("[SystemManager.memory] Not initialized - cannot start batch")
 		return -1
 
@@ -1768,7 +1878,7 @@ static func start_batch(
 
 ## Cancels a running batch process
 static func cancel_batch(batch_id: int) -> bool:
-	if _instance == null:
+	if not is_instance_valid(_instance):
 		return false
 
 	_instance._batch_mutex.lock()

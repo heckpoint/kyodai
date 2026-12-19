@@ -228,11 +228,3 @@ func _on_card_created(card: Control, _index: int):
 
 func _on_download_requested(game: GameResource):
 	SystemManager.download.queue_game_download(game)
-
-func _on_setting_changed(_value: Variant, _setting: SettingsVar) -> void:
-	"""Handle settings changes.
-	
-	Card config / layout / effect updates are now driven by the grid's own
-	DataManager handler and by ViewManager, so the base view no longer
-	needs to trigger its own rebuilds here."""
-	pass

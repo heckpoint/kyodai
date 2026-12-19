@@ -3,7 +3,6 @@
 // Core shape uniforms used by nearly every effect
 uniform vec2 card_size = vec2(202.0, 270.0);
 uniform float corner_radius_pixels = 0.0;
-uniform float corner_radius_ratio = 0.06;
 uniform float total_inset_pixels = 0.0;
 
 // Case wrap insets: asymmetric strips claimed by the wrap (top banner, left spine)
@@ -67,19 +66,6 @@ float rounded_rect_sdf_corners(vec2 pos, vec2 size, vec4 radii) {
 	radius = clamp(radius, 0.0, min(half_size.x, half_size.y));
 	vec2 d = abs(q) - (half_size - vec2(radius));
 	return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - radius;
-}
-
-// Aspect-ratio preserving UV transform: fits `tex` inside `card` using cover semantics
-vec2 aspect_covered_uv(vec2 uv, vec2 card, vec2 tex) {
-	float card_aspect = card.x / card.y;
-	float tex_aspect = tex.x / tex.y;
-	vec2 scale;
-	if (card_aspect > tex_aspect) {
-		scale = vec2(1.0, tex_aspect / card_aspect);
-	} else {
-		scale = vec2(card_aspect / tex_aspect, 1.0);
-	}
-	return (uv - 0.5) * scale + 0.5;
 }
 
 // Gradient sampling coordinate.

@@ -2,7 +2,6 @@ extends RefCounted
 
 const BitStream := preload("res://addons/kenyoni/qr_code/bit_stream.gd")
 const ReedSolomon := preload("res://addons/kenyoni/qr_code/reed_solomon.gd")
-const ShiftJIS := preload("res://addons/kenyoni/qr_code/shift_jis.gd")
 
 ## Encoding Mode
 enum Mode {
@@ -940,7 +939,7 @@ func put_byte(data: PackedByteArray) -> void:
 func put_kanji(data: String) -> void:
     self.mode = Mode.KANJI
     # clear invalid characters
-    self._input_data = ShiftJIS.get_string_from_shift_jis_2004(ShiftJIS.to_shift_jis_2004_buffer(data))
+    self._input_data = load("res://addons/kenyoni/qr_code/shift_jis.gd").get_string_from_shift_jis_2004(load("res://addons/kenyoni/qr_code/shift_jis.gd").to_shift_jis_2004_buffer(data))
 
 ## returns row by row
 ## to get row size use get_dimension
@@ -1045,7 +1044,7 @@ func _encode_byte(stream: BitStream) -> void:
 func _encode_kanji(stream: BitStream) -> void:
     assert(typeof(self._input_data) == TYPE_STRING)
 
-    var jis_bytes: PackedByteArray = ShiftJIS.to_shift_jis_2004_buffer(self._input_data)
+    var jis_bytes: PackedByteArray = load("res://addons/kenyoni/qr_code/shift_jis.gd").to_shift_jis_2004_buffer(self._input_data)
     for idx: int in range(jis_bytes.size() / 2):
         var value = jis_bytes.decode_u16(idx * 2)
         if value >= 0x8140 && value <= 0x9FFC:

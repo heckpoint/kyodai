@@ -14,13 +14,8 @@ extends RefCounted
 ## window (desktop windowed mode), never on the Android dual-screen handheld.
 
 # CanvasLayer.layer stack
-const SHEET := 85
 const SEARCH := 85
-const DIALOG := 90
 const MENU := 95
-const TOOLTIP := 110
-const UI_LAYER := 1000
-const SNACKBAR := 1100
 ## Above UILayer so critical dialogs stay visible and clickable over the
 ## launch transition overlay.
 const LAUNCH_CRITICAL := 1101
@@ -33,7 +28,6 @@ const CHROME := 1150
 
 # z_index within UILayer (layer 1000)
 const VIEW_TRANSITION_Z := 900
-const LAUNCH_TITLE_Z := 1001
 const KEYBOARD_Z := 4096
 
 # z_index within the root layout

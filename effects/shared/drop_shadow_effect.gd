@@ -69,7 +69,6 @@ func _update_shader_params() -> void:
 	var shadow_margin = Vector2(margin_x, margin_y)
 
 	_set_shader_param("card_size", card_size)
-	_set_shader_param("corner_radius_ratio", media_container.corner_radius_ratio)
 	_set_shader_param("corner_radius_pixels", media_container.get_corner_radius_pixels())
 	_set_shader_param("shadow_color", shadow_color)
 	_set_shader_param("shadow_offset", shadow_offset)

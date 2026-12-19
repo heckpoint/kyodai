@@ -208,16 +208,6 @@ func swap_screens():
 
 	screens_swapped.emit(is_swapped)
 	skip_frames = 2
-	
-	# Force hero viewport update after swap since UPDATE_ONCE may have stale texture
-	force_hero_viewport_update()
-
-func force_hero_viewport_update():
-	"""Force the hero viewport (SecondViewport) to update.
-	Since we use UPDATE_ALWAYS, this just ensures rendering is active."""
-	# With UPDATE_ALWAYS mode, the viewport updates every frame automatically
-	# This function is kept for API compatibility but doesn't need to do anything
-	pass
 
 func _on_second_screen_input(action: int, x: float, y: float, pid: int):
 	var current_pos = Vector2(x, y)

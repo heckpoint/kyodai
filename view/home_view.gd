@@ -92,8 +92,6 @@ func _connect_signals() -> void:
 	# Guards: _enter_tree fires before _ready on the initial add, so both call
 	# this - every connect must be idempotent.
 	if DataManager:
-		if not DataManager.setting_changed.is_connected(_on_setting_changed):
-			DataManager.setting_changed.connect(_on_setting_changed)
 		if not DataManager.database_ready.is_connected(_on_database_ready):
 			DataManager.database_ready.connect(_on_database_ready)
 		if not DataManager.database_failed.is_connected(_on_database_failed):
@@ -122,8 +120,6 @@ func _exit_tree() -> void:
 	# Mirror the connect block in _ready so a torn-down Home tab can't
 	# double-connect or leave dangling autoload connections behind.
 	if is_instance_valid(DataManager):
-		if DataManager.setting_changed.is_connected(_on_setting_changed):
-			DataManager.setting_changed.disconnect(_on_setting_changed)
 		if DataManager.database_ready.is_connected(_on_database_ready):
 			DataManager.database_ready.disconnect(_on_database_ready)
 		if DataManager.database_failed.is_connected(_on_database_failed):

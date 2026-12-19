@@ -17,7 +17,9 @@ func get_font_data() -> Dictionary:
 	var data := {}
 	match icon_font:
 		"MaterialIcons": data =  IconsFonts.material_icons
-		"Emojis": data = IconsFonts.emojis
+		"Emojis":
+			IconsFonts._ensure_emojis_loaded()
+			data = IconsFonts.emojis
 		"ControllerIcons": data = IconsFonts.controller_icons
 		_: text = "Unsupported IconsFont %s" % icon_font
 
@@ -26,7 +28,9 @@ func get_font_data() -> Dictionary:
 func get_icon(key:String) -> String:
 	match icon_font:
 		"MaterialIcons": return IconsFonts.get_icon_char("MaterialIcons", key)
-		"Emojis": return str(IconsFonts.emojis[key])
+		"Emojis":
+			IconsFonts._ensure_emojis_loaded()
+			return str(IconsFonts.emojis[key])
 		"ControllerIcons": return IconsFonts.get_icon_char("ControllerIcons", key)
 
 	return ""

@@ -62,7 +62,6 @@ func _update_shader_params() -> void:
 	var quality_scale = clamp(1080.0 / screen_height, 0.4, MAX_QUALITY_SCALE)
 
 	_set_shader_param("card_size", card_size)
-	_set_shader_param("corner_radius_ratio", media_container.corner_radius_ratio)
 	_set_shader_param("corner_radius_pixels", media_container.get_corner_radius_pixels())
 	_set_shader_param("glow_radius", radius_pixels)
 	_set_shader_param("glow_intensity", glow_intensity)

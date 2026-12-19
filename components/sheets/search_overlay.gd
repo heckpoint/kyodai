@@ -47,7 +47,6 @@ func _build_ui():
 	# Search bar
 	search_bar = SearchBar.new()
 	search_bar.name = "SearchBar"
-	search_bar.text_changed.connect(_on_search_text_changed)
 	search_bar.text_submitted.connect(_on_search_submitted)
 	_main_container.add_child(search_bar)
 	
@@ -152,9 +151,6 @@ func _on_last_search_clicked() -> void:
 	if not _last_search_text.is_empty():
 		search_bar.text = _last_search_text
 		search_submitted.emit(_last_search_text)
-
-func _on_search_text_changed(_text: String):
-	pass
 
 func _on_search_submitted(text: String):
 	if text.strip_edges().is_empty():

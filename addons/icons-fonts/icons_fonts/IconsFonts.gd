@@ -20,6 +20,7 @@ const controller_icons_font := "res://addons/icons-fonts/icons_fonts/ControllerI
 signal font_loaded(font_name: String)
 var material_icons := {}
 var emojis := {}
+var _emojis_initialized: bool = false
 var controller_icons := {}
 
 static var is_docked: bool:
@@ -46,15 +47,6 @@ func _ready():
 		if json.parse(content) == OK:
 			init_material_icons_dict(json.data)
 	
-	if Engine.is_editor_hint():
-		json = load(emojis_json)
-		init_emoji_dictionaries(json.data)
-	else:
-		json = JSON.new()
-		content = get_file_content(emojis_json)
-		if json.parse(content) == OK:
-			init_emoji_dictionaries(json.data)
-
 	if Engine.is_editor_hint():
 		json = load(controller_icons_json)
 		init_controller_icons_dict(json.data)
@@ -83,6 +75,20 @@ func init_material_icons_dict(data: Dictionary):
 	
 	prints("FontsIcons: MaterialIcons loaded")
 	font_loaded.emit("MaterialIcons")
+
+func _ensure_emojis_loaded() -> void:
+	if _emojis_initialized:
+		return
+	_emojis_initialized = true
+	var json: JSON
+	if Engine.is_editor_hint():
+		json = load(emojis_json)
+		init_emoji_dictionaries(json.data)
+	else:
+		json = JSON.new()
+		var content := get_file_content(emojis_json)
+		if json.parse(content) == OK:
+			init_emoji_dictionaries(json.data)
 
 func init_emoji_dictionaries(dict: Dictionary):
 	for emoji in dict:
@@ -118,6 +124,7 @@ func get_icon_code(font: String, id: String) -> int:
 	return 0
 
 func get_emoji_unicode(id: String) -> String:
+	_ensure_emojis_loaded()
 	if id in emojis:
 		# prints(id, emojis[id])
 		return emojis[id]

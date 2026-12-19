@@ -48,7 +48,6 @@ func _update_shader_params() -> void:
 	var swoop_color: Color = _settings.get("swoop_color", Color(glass_color.r * 0.3, glass_color.g * 0.3, glass_color.b * 0.3, 1.0))
 
 	_set_shader_param("card_size", media_container.size)
-	_set_shader_param("corner_radius_ratio", media_container.corner_radius_ratio)
 	_set_shader_param("corner_radius_pixels", media_container.get_corner_radius_pixels())
 	_set_shader_param("total_inset_pixels", media_container.get_total_inset_pixels())
 	_set_shader_param("glass_color", glass_color)
@@ -65,7 +64,6 @@ func _update_shader_params() -> void:
 	if _swoop_renderer and _swoop_renderer._material:
 		var swoop_mat = _swoop_renderer._material as ShaderMaterial
 		swoop_mat.set_shader_parameter("card_size", media_container.size)
-		swoop_mat.set_shader_parameter("corner_radius_ratio", media_container.corner_radius_ratio)
 		swoop_mat.set_shader_parameter("corner_radius_pixels", media_container.get_corner_radius_pixels())
 		swoop_mat.set_shader_parameter("swoop_color", swoop_color)
 		swoop_mat.set_shader_parameter("swoop_intensity", swoop_intensity)

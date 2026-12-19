@@ -19,7 +19,6 @@ func _update_shader_params() -> void:
 	var uv = media_container.get_uv_transforms()
 
 	_set_shader_param("card_size", media_container.size)
-	_set_shader_param("corner_radius_ratio", media_container.corner_radius_ratio)
 	_set_shader_param("game_texture", media_container.texture)
 	_set_shader_param("corner_radius_pixels", media_container.get_corner_radius_pixels())
 	_set_shader_param("total_inset_pixels", media_container.get_total_inset_pixels())

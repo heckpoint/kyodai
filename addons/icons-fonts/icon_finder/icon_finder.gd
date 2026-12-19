@@ -39,7 +39,9 @@ func _ready():
 		renderer.tooltip_text = ""
 
 func setup():
-	# Wait for fonts to be loaded before rendering
+	# Emoji metadata is lazy in production; initialize it before this wait so
+	# renderer setup and the docked plugin cannot deadlock behind one another.
+	IconsFonts._ensure_emojis_loaded()
 	if IconsFonts.material_icons.is_empty() or IconsFonts.emojis.is_empty() or IconsFonts.controller_icons.is_empty():
 		await IconsFonts.font_loaded
 	

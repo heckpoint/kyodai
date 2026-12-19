@@ -48,9 +48,6 @@ var _az_jump_until_ms: int = 0
 func _exit_tree() -> void:
 	# Disconnect from autoload signals so the view can be freed when the tree tears down.
 	if DataManager:
-		if DataManager.setting_changed.is_connected(_on_setting_changed):
-			DataManager.setting_changed.disconnect(_on_setting_changed)
-	if DataManager:
 		if DataManager.database_ready.is_connected(_on_database_ready):
 			DataManager.database_ready.disconnect(_on_database_ready)
 		if DataManager.game_updated.is_connected(_on_game_updated):
@@ -78,8 +75,6 @@ func _enter_tree() -> void:
 func _connect_signals() -> void:
 	if not DataManager:
 		return
-	if not DataManager.setting_changed.is_connected(_on_setting_changed):
-		DataManager.setting_changed.connect(_on_setting_changed)
 	if not DataManager.database_ready.is_connected(_on_database_ready):
 		DataManager.database_ready.connect(_on_database_ready)
 		if DataManager.is_database_ready():

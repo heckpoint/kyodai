@@ -12,7 +12,22 @@ const MUSIC_BUS := "Music"
 const SFX_BUS := "SFX"
 const BGM_BUS := "BGM"
 
-# SFX Assets - Preloaded for instant playback
+const SFX_FILES := {
+	"click_00": "res://assets/audio/sfx/click_00.wav",
+	"click_02": "res://assets/audio/sfx/click_02.wav",
+	"click_03": "res://assets/audio/sfx/click_03.wav",
+	"click_04": "res://assets/audio/sfx/click_04.wav",
+	"affirm_00": "res://assets/audio/sfx/affirm_00.wav",
+	"affirm_01": "res://assets/audio/sfx/affirm_01.wav",
+	"snap": "res://assets/audio/sfx/snap.wav",
+	"loading": "res://assets/audio/sfx/loading.wav",
+	"loading_2": "res://assets/audio/sfx/loading_2.wav",
+	"error": "res://assets/audio/sfx/error.wav",
+	"return": "res://assets/audio/sfx/return.wav"
+}
+const LAZY_SFX := ["loading", "loading_2", "error"]
+
+# SFX Assets - Hot UI sounds preloaded; rare effects load on first use
 var _sfx_library: Dictionary[String, AudioStream] = {}
 
 # Audio Players
@@ -94,27 +109,27 @@ func _setup_audio_buses() -> void:
 		AudioServer.add_bus_effect(sfx_bus_idx, reverb)
 
 func _load_sfx_library() -> void:
-	# Load all SFX from assets/sfx/ directory
-	var sfx_files = {
-		"click_00": "res://assets/audio/sfx/click_00.wav",
-		"click_02": "res://assets/audio/sfx/click_02.wav",
-		"click_03": "res://assets/audio/sfx/click_03.wav",
-		"click_04": "res://assets/audio/sfx/click_04.wav",
-		"affirm_00": "res://assets/audio/sfx/affirm_00.wav",
-		"affirm_01": "res://assets/audio/sfx/affirm_01.wav",
-		"snap": "res://assets/audio/sfx/snap.wav",
-		"loading": "res://assets/audio/sfx/loading.wav",
-		"loading_2": "res://assets/audio/sfx/loading_2.wav",
-		"error": "res://assets/audio/sfx/error.wav",
-		"return": "res://assets/audio/sfx/return.wav"
-	}
-	
-	for sfx_name in sfx_files.keys():
-		var stream = load(sfx_files[sfx_name])
+	for sfx_name in SFX_FILES:
+		if sfx_name in LAZY_SFX:
+			continue
+		var stream = load(SFX_FILES[sfx_name])
 		if stream:
 			_sfx_library[sfx_name] = stream
 		else:
-			push_warning("[SystemManager.audio]: Failed to load SFX: ", sfx_files[sfx_name])
+			push_warning("[SystemManager.audio]: Failed to load SFX: ", SFX_FILES[sfx_name])
+
+func _get_sfx_stream(sfx_name: String) -> AudioStream:
+	if _sfx_library.has(sfx_name):
+		return _sfx_library[sfx_name]
+	if not SFX_FILES.has(sfx_name):
+		push_warning("[SystemManager.audio]: SFX not found: ", sfx_name)
+		return null
+	var stream = load(SFX_FILES[sfx_name])
+	if stream:
+		_sfx_library[sfx_name] = stream
+	else:
+		push_warning("[SystemManager.audio]: Failed to load SFX: ", SFX_FILES[sfx_name])
+	return stream
 
 func _setup_sfx_pool() -> void:
 	# Create pool of SFX players
@@ -190,16 +205,15 @@ func play_loop_while(sfx_name: String, should_continue: Callable, volume_db: flo
 	The callable is checked every 0.1 seconds. When it returns false, the loop stops.
 	max_loops > 0 cuts the loop off after that many total plays."""
 
-	if not _sfx_library.has(sfx_name):
+	if not SFX_FILES.has(sfx_name):
 		push_warning("[SystemManager.audio]: SFX not found: ", sfx_name)
 		return false
-
-	# Prevent duplicate loops
+	# Prevent duplicate loops without loading another sound first.
 	if _loop_player.playing:
 		return true
-
-	# Use the preloaded stream
-	var stream = _sfx_library[sfx_name]
+	var stream := _get_sfx_stream(sfx_name)
+	if not stream:
+		return false
 	return play_loop_stream_while(stream, should_continue, volume_db, max_loops)
 
 func play_loop_stream_while(stream: AudioStream, should_continue: Callable, volume_db: float = 0.0, max_loops: int = 0) -> bool:
@@ -372,11 +386,7 @@ func _play_startup_sound() -> void:
 
 func play_sfx(sfx_name: String, volume_db: float = 0.0) -> bool:
 	"""Play a sound effect by name from the SFX library."""
-	if not _sfx_library.has(sfx_name):
-		push_warning("[SystemManager.audio]: SFX not found: ", sfx_name)
-		return false
-	
-	return play_sfx_stream(_sfx_library[sfx_name], volume_db)
+	return play_sfx_stream(_get_sfx_stream(sfx_name), volume_db)
 
 func play_sfx_stream(stream: AudioStream, volume_db: float = 0.0) -> bool:
 	"""Play a custom audio stream as SFX."""
@@ -404,11 +414,7 @@ func play_sfx_random(sfx_names: Array[String], volume_db: float = 0.0) -> bool:
 
 func play_sfx_modulate(sfx_name: String, min_pitch: float = 0.95, max_pitch: float = 1.05, volume_db: float = 0.0) -> bool:
 	"""Play a sound effect with random pitch modulation."""
-	if not _sfx_library.has(sfx_name):
-		push_warning("[SystemManager.audio]: SFX not found: ", sfx_name)
-		return false
-	
-	return play_sfx_stream_modulate(_sfx_library[sfx_name], min_pitch, max_pitch, volume_db)
+	return play_sfx_stream_modulate(_get_sfx_stream(sfx_name), min_pitch, max_pitch, volume_db)
 
 func play_sfx_stream_modulate(stream: AudioStream, min_pitch: float = 0.95, max_pitch: float = 1.05, volume_db: float = 0.0) -> bool:
 	"""Play a custom audio stream with random pitch modulation."""

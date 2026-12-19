@@ -4,7 +4,6 @@ extends TextureRect
 class_name QRCodeRect
 
 const QRCode := preload("res://addons/kenyoni/qr_code/qr_code.gd")
-const ShiftJIS := preload("res://addons/kenyoni/qr_code/shift_jis.gd")
 
 var mode: QRCode.Mode:
     set = set_mode,
@@ -113,7 +112,7 @@ func set_data(new_data: Variant) -> void:
                 QRCode.ECI.ISO_8859_1:
                     self._qr.put_byte(new_data.to_ascii_buffer())
                 QRCode.ECI.SHIFT_JIS:
-                    self._qr.put_byte(ShiftJIS.to_shift_jis_2004_buffer(new_data))
+                    self._qr.put_byte(load("res://addons/kenyoni/qr_code/shift_jis.gd").to_shift_jis_2004_buffer(new_data))
                 QRCode.ECI.UTF_8:
                     self._qr.put_byte(new_data.to_utf8_buffer())
                 QRCode.ECI.UTF_16:
@@ -135,7 +134,7 @@ func get_data() -> Variant:
             QRCode.ECI.ISO_8859_1:
                 return input_data.get_string_from_ascii()
             QRCode.ECI.SHIFT_JIS:
-                return ShiftJIS.get_string_from_shift_jis_2004(input_data)
+                return load("res://addons/kenyoni/qr_code/shift_jis.gd").get_string_from_shift_jis_2004(input_data)
             QRCode.ECI.UTF_8:
                 return input_data.get_string_from_utf8()
             QRCode.ECI.UTF_16:
