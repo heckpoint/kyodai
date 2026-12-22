@@ -1046,6 +1046,39 @@ public class KyodaiBridgePlugin extends GodotPlugin {
      *
      * @return true if the restart was scheduled
      */
+    private static android.app.PendingIntent createRestartPendingIntent(Context context) {
+        Intent intent = context.getPackageManager()
+                .getLaunchIntentForPackage(context.getPackageName());
+        if (intent == null) return null;
+        // Process death already discards the old activity state. Avoid
+        // CLEAR_TASK here: if AMS wins the relaunch race, this intent must not
+        // destroy the healthy replacement activity before our duplicate guard
+        // can finish the redundant alarm activity.
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        intent.putExtra("kyodai_restart_relaunch", true);
+        return android.app.PendingIntent.getActivity(
+                context, 0x5EAD, intent,
+                android.app.PendingIntent.FLAG_CANCEL_CURRENT
+                        | android.app.PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    /**
+     * Cancels the delayed relaunch if Android already recreated the foreground
+     * process itself. Called from every GodotApp.onCreate(): without this, AMS
+     * starts a fresh activity immediately after the old process dies, then the
+     * alarm starts a second activity into that process and destroys its new
+     * SurfaceView during the handoff.
+     */
+    public static void cancelPendingRestart(Context context) {
+        android.app.PendingIntent restartIntent = createRestartPendingIntent(context);
+        if (restartIntent == null) return;
+        android.app.AlarmManager alarm =
+                (android.app.AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        if (alarm != null) alarm.cancel(restartIntent);
+        restartIntent.cancel();
+        Log.d(TAG, "Cancelled any pending process-restart relaunch");
+    }
+
     @UsedByGodot
     public boolean restartApp() {
         Log.d(TAG, "restartApp() called");
@@ -1054,22 +1087,18 @@ public class KyodaiBridgePlugin extends GodotPlugin {
             return false;
         }
         try {
-            Intent intent = activity.getPackageManager()
-                    .getLaunchIntentForPackage(activity.getPackageName());
-            if (intent == null) {
+            android.app.PendingIntent restartIntent = createRestartPendingIntent(activity);
+            if (restartIntent == null) {
                 Log.e(TAG, "restartApp: no launch intent for own package");
                 return false;
             }
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
-            android.app.PendingIntent restartIntent = android.app.PendingIntent.getActivity(
-                    activity, 0x5EAD, intent,
-                    android.app.PendingIntent.FLAG_CANCEL_CURRENT
-                            | android.app.PendingIntent.FLAG_IMMUTABLE);
             android.app.AlarmManager alarm =
                     (android.app.AlarmManager) activity.getSystemService(android.content.Context.ALARM_SERVICE);
             alarm.set(android.app.AlarmManager.RTC,
                     System.currentTimeMillis() + 250, restartIntent);
-            // Die now so the alarm-started activity gets a fresh process.
+            // Die now so the alarm-started activity gets a fresh process. If
+            // AMS relaunches the foreground activity first, its onCreate()
+            // cancels this alarm via cancelPendingRestart().
             android.os.Process.killProcess(android.os.Process.myPid());
             System.exit(0);
             return true;

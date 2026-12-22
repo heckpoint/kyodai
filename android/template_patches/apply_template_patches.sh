@@ -26,6 +26,9 @@
 # 5. Foreground activity tracking - settings and external intents must launch
 #    from the currently resumed Kyodai activity, not the first activity created
 #    in the process, or returning can resume a stale task with a black surface.
+# 6. Restart dedupe - Android often relaunches a foreground process immediately
+#    after a watchdog kill. Cancel the backup alarm in that new activity so it
+#    cannot launch a duplicate activity and destroy the fresh Vulkan surface.
 #
 # Idempotent: safe to re-run against an already-patched zip.
 #
@@ -73,6 +76,13 @@ else
   patch -p0 < "$PATCH_DIR/godotapp_activity_tracking.patch"
 fi
 
+# 6. Deduplicate AMS and AlarmManager relaunches after a watchdog restart.
+if grep -q kyodai_restart_dedupe src/main/java/com/godot/game/GodotApp.java; then
+  echo "restart dedupe already present, skipping patch"
+else
+  patch -p0 < "$PATCH_DIR/godotapp_restart_dedupe.patch"
+fi
+
 # Update the two entries in place (python3 zipfile: available on CI runners and
 # dev machines alike; the zip(1) CLI is not).
 python3 - "$TPL" <<'PYEOF'
@@ -99,4 +109,5 @@ unzip -p "$TPL" src/main/java/com/godot/game/GodotApp.java | grep -q 'return fal
 unzip -p "$TPL" src/main/java/com/godot/game/GodotApp.java | grep -q 'kyodai_recreate_guard'
 unzip -p "$TPL" src/main/java/com/godot/game/GodotApp.java | grep -q 'kyodai_home_forwarding'
 unzip -p "$TPL" src/main/java/com/godot/game/GodotApp.java | grep -q 'kyodai_activity_tracking'
+unzip -p "$TPL" src/main/java/com/godot/game/GodotApp.java | grep -q 'kyodai_restart_dedupe'
 echo "Template patches applied and verified: $TPL"

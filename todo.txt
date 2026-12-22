@@ -4,11 +4,12 @@ ship w music
 Docs: there is no docs/ folder and no AGENTS.md; todo.txt
 flex-grid sizes and card widgets (random, etc..)
 guides, hl2b, playtime in gui
+armada support
 
 ## romm (prs):
 	-romm extract rom metadata & icons https://github.com/rommapp/romm/pull/5556
 	-netplay (emufii model) https://github.com/rommapp/romm/pull/5486 & https://github.com/rommapp/romm/issues/5489
-	-identity https://github.com/rommapp/romm/issues/6030
+	-identity https://github.com/rommapp/romm/pull/6053
 		- add to emu installs & saves
 		- metadata tags for saves w/ emu user?
 		- identity packages in bios optional during install steps

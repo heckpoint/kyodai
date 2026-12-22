@@ -36,6 +36,9 @@ var _trimmed_for_launch: bool = false
 var _rendering_suspended: bool = false
 var _android_resume_reconciling: bool = false
 var _prev_viewport_update_mode: int = -1
+var _android_render_loop_suspended: bool = false
+var _prev_render_loop_enabled: bool = true
+var _prev_max_fps: int = 0
 
 ## Min interval between heavy NOTIFICATION_APPLICATION_RESUMED runs. Godot
 ## delivers RESUMED in pairs on Android (activity + render view), and activity
@@ -724,11 +727,34 @@ func _on_window_focus_out() -> void:
 	else:
 		_suspend_rendering_if_hidden()
 
+func _suspend_rendering_for_android_pause() -> void:
+	"""Stop presenting before Android can destroy the paused activity's surface.
+	The frame cap is required too: with the render loop disabled the main loop
+	can otherwise spin thousands of frames between ON_PAUSE and ON_STOP."""
+	if not OS.has_feature("android") or _android_render_loop_suspended:
+		return
+	_android_render_loop_suspended = true
+	_prev_render_loop_enabled = RenderingServer.render_loop_enabled
+	_prev_max_fps = Engine.max_fps
+	RenderingServer.render_loop_enabled = false
+	Engine.max_fps = 30
+	_suspend_rendering()
+	print("[Main] Android pause: render loop disabled, frame rate capped at 30")
+
+
+func _restore_rendering_after_android_pause() -> void:
+	if not _android_render_loop_suspended:
+		return
+	RenderingServer.render_loop_enabled = _prev_render_loop_enabled
+	Engine.max_fps = _prev_max_fps
+	_android_render_loop_suspended = false
+	print("[Main] Android resume: render loop and frame-rate limit restored")
+
+
 func _on_android_window_focus_out() -> void:
-	"""Android focus loss splits two ways: another app taking focus (game
-	launch, notification shade) keeps rendering — dual-screen hero art must
-	stay live — while the display turning off means nothing is visible, so
-	rendering is suspended and the engine drops to low-power CPU pacing."""
+	"""APPLICATION_PAUSED separately stops presentation before surface teardown.
+	This focus handler only decides whether the display itself is off and the
+	engine should also drop to low-power CPU pacing."""
 	var display_off := false
 	if Engine.has_singleton("KyodaiBridge"):
 		# NB: call directly — has_method() is unreliable on the Java plugin bridge.
@@ -788,6 +814,10 @@ func _resume_rendering() -> void:
 
 func _notification(what: int) -> void:
 	"""Handle application lifecycle notifications."""
+	if what == NOTIFICATION_APPLICATION_PAUSED:
+		_suspend_rendering_for_android_pause()
+		return
+
 	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
 		# Defer one frame so the window manager state (minimize/hide) has settled
 		call_deferred("_on_window_focus_out")
@@ -848,6 +878,7 @@ func _notification(what: int) -> void:
 
 		# RESUMED belongs to Kyodai's activity, so rendering is always safe to
 		# restore even while session reconciliation continues in the background.
+		_restore_rendering_after_android_pause()
 		_resume_rendering()
 		var root_rid := get_tree().root.get_viewport_rid()
 		if RenderingServer.viewport_get_update_mode(root_rid) == RenderingServer.VIEWPORT_UPDATE_DISABLED:

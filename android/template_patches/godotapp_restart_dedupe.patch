@@ -1,0 +1,20 @@
+--- src/main/java/com/godot/game/GodotApp.java
++++ src/main/java/com/godot/game/GodotApp.java
+@@ -80,6 +80,19 @@
+ 
+ 	@Override
+ 	public void onCreate(Bundle savedInstanceState) {
++		// kyodai_restart_dedupe: the backup alarm can fire before or after
++		// Android's automatic foreground relaunch. If this process already has
++		// an activity, a second alarm-launched activity is redundant even when
++		// cancellation arrived too late. Finish it before Godot creates another
++		// render surface; restartApp deliberately does not use CLEAR_TASK.
++		if (getIntent().getBooleanExtra("kyodai_restart_relaunch", false)
++				&& lastCreateElapsedMs >= 0) {
++			Log.w(TAG, "Ignoring duplicate watchdog restart activity");
++			finish();
++			return;
++		}
+ 		// kyodai_restart_dedupe: if AMS already relaunched the foreground
+ 		// activity after a watchdog process restart, cancel the backup alarm so
+ 		// it cannot create a second activity and destroy the fresh SurfaceView.
