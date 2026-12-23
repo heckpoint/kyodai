@@ -316,3 +316,25 @@ layout_mode = 2
 size_flags_horizontal = 3
 theme_override_constants/separation = 8
 
+[node name="Manuals" type="MarginContainer" parent="MarginContainer/HBoxContainer/ContentVBox/ContentTabs"]
+visible = false
+layout_mode = 2
+theme_override_constants/margin_top = 12
+
+[node name="ManualsScroll" type="ScrollContainer" parent="MarginContainer/HBoxContainer/ContentVBox/ContentTabs/Manuals"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
+vertical_scroll_mode = 0
+follow_focus = true
+
+[node name="RowMargin" type="MarginContainer" parent="MarginContainer/HBoxContainer/ContentVBox/ContentTabs/Manuals/ManualsScroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/margin_bottom = 8
+
+[node name="ManualsRow" type="HBoxContainer" parent="MarginContainer/HBoxContainer/ContentVBox/ContentTabs/Manuals/ManualsScroll/RowMargin"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 12
+

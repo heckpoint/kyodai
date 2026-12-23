@@ -698,31 +698,16 @@ func _count_games_in_data(data: Variant) -> int:
 
 # ==================== ROMM API OPERATIONS ====================
 
-func fetch_games(callback: Callable, platform_slug: String = "", offset: int = 0, limit: int = 250, use_cache: bool = true, updated_after: String = ""):
-	if not _is_online:
-		callback.call({}, "Not connected")
-		return
-
-	var endpoint = "/roms?offset=%d&limit=%d" % [offset, limit]
-	if platform_slug != "":
-		endpoint += "&platform_ids=" + platform_slug
-	if updated_after != "":
-		endpoint += "&updated_after=" + updated_after.uri_encode()
-
-	make_request(endpoint, func(data, error):
-		var success = error == ""
-		api_request_completed.emit("games", success, data if success else error)
-		callback.call(data, error)
-	, true, use_cache)  # authenticated=true, use_cache=parameter
-
 ## Synchronous fetch for sync thread - uses HTTPClient directly
 ## Returns: {"success": bool, "data": Dictionary, "error": String}
 ## This is thread-safe and does not depend on the scene tree
-func fetch_games_sync(platform_slug: String = "", offset: int = 0, limit: int = 250, updated_after: String = "") -> Dictionary:
+func fetch_games_sync(platform_slug: String = "", offset: int = 0, limit: int = 250, updated_after: String = "", with_files: bool = false) -> Dictionary:
 	if not _is_configured:
 		return {"success": false, "data": {}, "error": "Not configured"}
 
 	var endpoint = "/roms?offset=%d&limit=%d" % [offset, limit]
+	if with_files:
+		endpoint += "&with_files=true"
 	if platform_slug != "":
 		endpoint += "&platform_ids=" + platform_slug
 	if updated_after != "":

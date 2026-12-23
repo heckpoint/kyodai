@@ -13,6 +13,7 @@ var data_manager: Node
 
 const FSM = preload("res://managers/system_manager/filesystem_sub_manager.gd")
 const CoverPalette = preload("res://utils/cover_palette.gd")
+const ManualHelper = preload("res://utils/manuals/manual_helper.gd")
 
 # Sync state machine
 enum SyncState {
@@ -432,7 +433,7 @@ func _run_sync_threaded(enabled_platforms: Array, disabled_platforms: Array[Stri
 	var platform_totals_discovered = 0
 	for platform in enabled_platforms:
 		var platform_id = str(platform.id)
-		var result = SystemManager.network.fetch_games_sync(platform_id, 0, 1)
+		var result = SystemManager.network.fetch_games_sync(platform_id, 0, 1, "", false)
 		if result.success and result.data is Dictionary:
 			var platform_total = int(result.data.get("total", 0))
 			_precalc_platform_totals[platform_id] = platform_total
@@ -535,7 +536,7 @@ func _run_sync_threaded(enabled_platforms: Array, disabled_platforms: Array[Stri
 				if DEBUG_LOG: print("[SyncThread] Using pre-fetched batch at offset %d" % _sync_current_offset)
 			else:
 				# Fetch synchronously
-				result = SystemManager.network.fetch_games_sync(str(platform_id), _sync_current_offset, batch_size, _sync_current_updated_after)
+				result = SystemManager.network.fetch_games_sync(str(platform_id), _sync_current_offset, batch_size, _sync_current_updated_after, true)
 				fetch_time = Time.get_ticks_msec() - fetch_start
 
 			if not result.success and not fetch_retried and _is_transient_fetch_error(result.error):
@@ -544,7 +545,7 @@ func _run_sync_threaded(enabled_platforms: Array, disabled_platforms: Array[Stri
 				fetch_retried = true
 				print("[SyncThread] Transient fetch error on platform '%s': %s - retrying once in %.1fs" % [platform.name, result.error, SYNC_FETCH_RETRY_DELAY_MS / 1000.0])
 				OS.delay_msec(SYNC_FETCH_RETRY_DELAY_MS)
-				result = SystemManager.network.fetch_games_sync(str(platform_id), _sync_current_offset, batch_size, _sync_current_updated_after)
+				result = SystemManager.network.fetch_games_sync(str(platform_id), _sync_current_offset, batch_size, _sync_current_updated_after, true)
 				fetch_time = Time.get_ticks_msec() - fetch_start
 
 			if not result.success:
@@ -602,7 +603,7 @@ func _run_sync_threaded(enabled_platforms: Array, disabled_platforms: Array[Stri
 
 				parallel_fetch.thread = Thread.new()
 				parallel_fetch.thread.start(func():
-					var next_result = SystemManager.network.fetch_games_sync(str(platform_id), next_offset, batch_size, _sync_current_updated_after)
+					var next_result = SystemManager.network.fetch_games_sync(str(platform_id), next_offset, batch_size, _sync_current_updated_after, true)
 					parallel_fetch.mutex.lock()
 					parallel_fetch.result = next_result
 					parallel_fetch.completed = true
@@ -1103,7 +1104,7 @@ func _reconcile_platform_deletions_count_checked(platform_slug: String, platform
 	# probe again when that platform's pre-calculation failed or was unavailable.
 	var server_total := int(_precalc_platform_totals.get(str(platform_id), -1))
 	if server_total < 0:
-		var probe = SystemManager.network.fetch_games_sync(str(platform_id), 0, 1, "")
+		var probe = SystemManager.network.fetch_games_sync(str(platform_id), 0, 1, "", false)
 		if not probe.success:
 			if DEBUG_LOG: print("[SyncThread] Incremental reconcile probe failed for %s - skipping" % platform_slug)
 			return 0
@@ -1136,7 +1137,7 @@ func _reconcile_platform_deletions_count_checked(platform_slug: String, platform
 	var offset := 0
 	var batch_size := 250
 	while offset < server_total:
-		var page = SystemManager.network.fetch_games_sync(str(platform_id), offset, batch_size, "")
+		var page = SystemManager.network.fetch_games_sync(str(platform_id), offset, batch_size, "", false)
 		if not page.success:
 			# Never delete on a partial enumeration.
 			print("[SyncThread] Incremental reconcile enumeration failed for %s at offset %d - nothing deleted" % [platform_slug, offset])
@@ -2320,6 +2321,7 @@ func _create_game_from_data(data: Dictionary, platform_slug: String) -> GameReso
 				continue
 			screenshots.append(SystemManager.network.build_media_url(shot_path))
 	game.screenshot_urls = screenshots
+	game.manual_entries = ManualHelper.entries_from_rom(data)
 	game.file_name = FSM.sanitize_server_filename(str(data.get("fs_name", "")))
 	if game.file_name == "" and str(data.get("fs_name", "")) != "":
 		push_error("[SyncManager] Rejected unsafe file name from server for game " + game.title + ": '" + str(data.get("fs_name", "")) + "'")
@@ -2545,8 +2547,8 @@ func _build_insert_query(game: GameResource, existing_row: Dictionary = {}) -> D
 		(id, romm_id, title, platform, platform_slug, cover_url, cover_path,
 		 cover_primary_color, cover_secondary_color, cover_tertiary_color, cover_colors_version,
 		 file_name, file_path, file_size, has_local_copy, last_updated,
-		 description, genres, rating, release_date, siblings, selected_sibling_id, is_master_entry, downloaded_sibling_ids, has_cover_art, last_played, play_seconds, title_id, save_id, save_usage, cover_group_id, cover_group_master, igdb_metadata, igdb_id, provider_ids, m3u_path, status, now_playing, backlogged, hidden, is_favorite, unwrapped, hidden_from_home, screenshots)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 description, genres, rating, release_date, siblings, selected_sibling_id, is_master_entry, downloaded_sibling_ids, has_cover_art, last_played, play_seconds, title_id, save_id, save_usage, cover_group_id, cover_group_master, igdb_metadata, igdb_id, provider_ids, m3u_path, status, now_playing, backlogged, hidden, is_favorite, unwrapped, hidden_from_home, screenshots, manuals)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	"""
 
 	var bindings = [
@@ -2593,7 +2595,8 @@ func _build_insert_query(game: GameResource, existing_row: Dictionary = {}) -> D
 		is_favorite,
 		unwrapped,
 		hidden_from_home,
-		JSON.stringify(Array(game.screenshot_urls))
+		JSON.stringify(Array(game.screenshot_urls)),
+		JSON.stringify(game.manual_entries)
 	]
 
 	return {"query": query, "bindings": bindings}

@@ -3,7 +3,7 @@
 ship w music
 Docs: there is no docs/ folder and no AGENTS.md; todo.txt
 flex-grid sizes and card widgets (random, etc..)
-guides, hl2b, playtime in gui
+hl2b, playtime in gui
 armada support
 
 ## romm (prs):

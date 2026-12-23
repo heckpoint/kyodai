@@ -31,7 +31,7 @@ const _EXPECTED_SCHEMA := {
 		"igdb_metadata": "TEXT DEFAULT '{}'", "igdb_id": "INTEGER DEFAULT 0",
 		"provider_ids": "TEXT DEFAULT '{}'",
 		"m3u_path": "TEXT DEFAULT ''", "unwrapped": "INTEGER DEFAULT 0",
-		"screenshots": "TEXT DEFAULT '[]'",
+		"screenshots": "TEXT DEFAULT '[]'", "manuals": "TEXT DEFAULT '[]'",
 	},
 	"platforms": {
 		"id": "TEXT PRIMARY KEY", "romm_id": "INTEGER UNIQUE NOT NULL", "name": "TEXT NOT NULL",
@@ -261,7 +261,8 @@ func _create_tables():
 		provider_ids TEXT DEFAULT '{}',
 		m3u_path TEXT DEFAULT '',
 		unwrapped INTEGER DEFAULT 0,
-		screenshots TEXT DEFAULT '[]'
+		screenshots TEXT DEFAULT '[]',
+		manuals TEXT DEFAULT '[]'
 	)
 	""")
 
@@ -813,6 +814,14 @@ func _row_to_game(row: Dictionary) -> GameResource:
 				if shot is String:
 					shots.append(shot)
 			game.screenshot_urls = shots
+
+	# Restore RomM manual descriptors (detail-only; excluded from grid queries).
+	if row.has("manuals") and row["manuals"] is String and row["manuals"] != "":
+		var json_manuals = JSON.new()
+		if json_manuals.parse(row["manuals"]) == OK and json_manuals.data is Array:
+			for item in json_manuals.data:
+				if item is Dictionary:
+					game.manual_entries.append(item)
 
 	# Restore sibling data
 	if row.has("siblings") and row["siblings"] != "":
@@ -1378,7 +1387,8 @@ func update_game(game: GameResource, callback: Callable = Callable()) -> bool:
 	igdb_metadata = ?,
 	igdb_id = ?,
 	m3u_path = ?,
-	screenshots = ?
+	screenshots = ?,
+	manuals = ?
 WHERE romm_id = ?
 """
 			var bindings = [
@@ -1415,6 +1425,7 @@ WHERE romm_id = ?
 	game.igdb_id,
 	game.m3u_path,
 	JSON.stringify(Array(game.screenshot_urls)),
+	JSON.stringify(game.manual_entries),
 	game.romm_id
 ]
 			var success = query_bool_unlocked(query, bindings)

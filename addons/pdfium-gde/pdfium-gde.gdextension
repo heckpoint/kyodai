@@ -1,0 +1,20 @@
+[configuration]
+entry_symbol = "pdfium_gde_library_init"
+compatibility_minimum = "4.5"
+reloadable = true
+
+[libraries]
+windows.debug.x86_64 = "./windows/x86_64/pdfium-gde.windows.template_debug.x86_64.dll"
+windows.release.x86_64 = "./windows/x86_64/pdfium-gde.windows.template_release.x86_64.dll"
+linux.debug.x86_64 = "./linux/x86_64/libpdfium-gde.linux.template_debug.x86_64.so"
+linux.release.x86_64 = "./linux/x86_64/libpdfium-gde.linux.template_release.x86_64.so"
+android.debug.arm64 = "./android/arm64/libpdfium-gde.android.template_debug.arm64.so"
+android.release.arm64 = "./android/arm64/libpdfium-gde.android.template_release.arm64.so"
+
+[dependencies]
+windows.debug.x86_64 = {"./windows/x86_64/pdfium.dll": ""}
+windows.release.x86_64 = {"./windows/x86_64/pdfium.dll": ""}
+linux.debug.x86_64 = {"./linux/x86_64/libpdfium.so": ""}
+linux.release.x86_64 = {"./linux/x86_64/libpdfium.so": ""}
+android.debug.arm64 = {"./android/arm64/libpdfium.so": ""}
+android.release.arm64 = {"./android/arm64/libpdfium.so": ""}

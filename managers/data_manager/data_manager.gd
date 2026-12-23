@@ -3,6 +3,7 @@ extends Manager
 const FSM := preload("res://managers/system_manager/filesystem_sub_manager.gd")
 const GameExtraction = preload("res://utils/filesystem/game_extraction.gd")
 const OperationLifecycle = preload("res://utils/filesystem/operation_lifecycle.gd")
+const ManualHelper = preload("res://utils/manuals/manual_helper.gd")
 
 # DataManager - Public facade for data persistence and caching.
 # Delegates all work to child managers in the data_manager.tscn scene.
@@ -647,10 +648,15 @@ func get_cached_image_path(url: String) -> String:
 
 func clear_cache():
 	cover.clear_cache()
+	for file_name in FSM.list_dir(ManualHelper.CACHE_ROOT):
+		FSM.delete_file(FSM.join_paths(ManualHelper.CACHE_ROOT, file_name))
 
 
 func get_cache_size() -> int:
-	return cover.get_cache_size()
+	var total_size := cover.get_cache_size()
+	for file_name in FSM.list_dir(ManualHelper.CACHE_ROOT):
+		total_size += FSM.get_file_size(FSM.join_paths(ManualHelper.CACHE_ROOT, file_name))
+	return total_size
 
 
 func get_random_cached_cover_path() -> String:

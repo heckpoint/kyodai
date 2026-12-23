@@ -20,6 +20,9 @@ const FSM := preload("res://managers/system_manager/filesystem_sub_manager.gd")
 ## by the details sheet; never prefetched or disk-cached beyond the shared
 ## image cache.
 @export var screenshot_urls: PackedStringArray = []
+## Lightweight RomM manual descriptors. PDF bytes remain outside the database
+## and are downloaded only when a manual is opened.
+@export var manual_entries: Array[Dictionary] = []
 @export var file_name: String
 @export var file_path: String
 @export var file_size: int

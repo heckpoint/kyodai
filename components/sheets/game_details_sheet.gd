@@ -70,6 +70,8 @@ const STAR_GAP_DP := 2.0
 @onready var sync_status_label: Label = $MarginContainer/HBoxContainer/ContentVBox/ContentTabs/Files/FilesScroll/FilesVBox/FilesCard/CardMargin/CardVBox/SyncStatusLabel
 @onready var sibling_dropdown: M3OptionButton = $MarginContainer/HBoxContainer/ContentVBox/ContentTabs/Files/FilesScroll/FilesVBox/SiblingDropdown
 @onready var status_dropdown: M3OptionButton = $MarginContainer/HBoxContainer/ContentVBox/ContentTabs/Files/FilesScroll/FilesVBox/StatusDropdown
+@onready var manuals_scroll: ScrollContainer = $MarginContainer/HBoxContainer/ContentVBox/ContentTabs/Manuals/ManualsScroll
+@onready var manuals_row: HBoxContainer = $MarginContainer/HBoxContainer/ContentVBox/ContentTabs/Manuals/ManualsScroll/RowMargin/ManualsRow
 @onready var header_row: HBoxContainer = $MarginContainer/HBoxContainer/ContentVBox/HeaderRow
 @onready var button_row: HBoxContainer = $MarginContainer/HBoxContainer/ContentVBox/HeaderRow/ButtonRow
 @onready var action_button: M3Button = $MarginContainer/HBoxContainer/ContentVBox/HeaderRow/ButtonRow/ActionButton
@@ -92,6 +94,9 @@ const STATUS_OPTIONS := [
 const STATUS_FLAG_KEYS := ["now_playing", "backlogged", "hidden"]
 
 var _current_game: GameResource = null
+var _manual_entries: Array[Dictionary] = []
+var _manual_previews_queued := false
+var _details_generation: int = 0
 var _sibling_options: Array[Dictionary] = []  # [{id, name, file_name, file_size}, ...]
 var _desc_expanded: bool = false
 var _related_games_count: int = 0
@@ -102,6 +107,8 @@ var _screenshots_strip_active: bool = false
 var _add_screenshot_card: M3Card = null
 var _uploaded_thumb_count: int = 0
 var _screenshot_upload_in_flight: bool = false
+var _remote_details_requested_for_game := 0
+var _uploaded_thumb_ids: Dictionary = {}
 var _metadata_chips: Array[M3Chip] = []
 var _studio_chips: Array[M3Chip] = []
 var _interactive_meta_chips: Array[M3Chip] = []
@@ -205,8 +212,11 @@ func _refit_metadata_row() -> void:
 func _on_content_row_resized() -> void:
 	_refit_metadata_row()
 
-func _on_tab_changed(_tab: int) -> void:
+func _on_tab_changed(tab: int) -> void:
 	if visible and is_node_ready():
+		if tab == MANUALS_TAB_INDEX:
+			_fit_manual_cards()
+			_queue_manual_previews()
 		_reposition_open()
 
 func refresh_theme():
@@ -243,7 +253,7 @@ func _setup_tabs() -> void:
 	# Let the sheet background show through instead of the themed opaque panel.
 	content_tabs.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	var tab_margin := M3Units.dpi(TAB_MARGIN_TOP_DP)
-	for tab_name in [&"Overview", &"Files", &"Related", &"Screenshots"]:
+	for tab_name in [&"Overview", &"Files", &"Related", &"Screenshots", &"Manuals"]:
 		var tab := content_tabs.get_node_or_null(NodePath(tab_name)) as MarginContainer
 		if tab:
 			tab.add_theme_constant_override("margin_top", tab_margin)
@@ -259,6 +269,7 @@ func _setup_tabs() -> void:
 	# both tabs hidden for the current game; restore live visibility.
 	_update_related_tab_visibility()
 	_decide_screenshots_placement()
+	_update_manuals_tab_visibility()
 
 ## Shoulder-button badges at the ends of the tab strip, hinting that LB/RB
 ## cycle the tabs. The tab bar's side_margin (set in _apply_m3_control_styling)
@@ -367,6 +378,8 @@ func _apply_m3_control_styling() -> void:
 		M3Theme.style_scrollbar(desc_scroll.get_v_scroll_bar())
 	if is_instance_valid(files_scroll):
 		M3Theme.style_scrollbar(files_scroll.get_v_scroll_bar())
+	if is_instance_valid(manuals_scroll):
+		M3Theme.style_scrollbar(manuals_scroll.get_h_scroll_bar())
 
 ## Group the related-games row in a rounded section card (SettingsSection's
 ## surface language) sitting under the left-aligned header.
@@ -459,6 +472,8 @@ func _connect_signals() -> void:
 		sync_button.pressed.connect(_on_sync_button_pressed)
 	if status_dropdown:
 		status_dropdown.item_selected.connect(_on_status_item_selected)
+	if manuals_scroll:
+		manuals_scroll.follow_focus = true
 	if favorite_button:
 		favorite_button.pressed.connect(_on_favorite_button_pressed)
 	if hide_button:
@@ -467,6 +482,11 @@ func _connect_signals() -> void:
 		desc_fold_button.pressed.connect(_on_desc_fold_pressed)
 	if desc_scroll:
 		desc_scroll.resized.connect(_on_desc_scroll_resized)
+	if manuals_scroll and not manuals_scroll.resized.is_connected(_fit_manual_cards):
+		manuals_scroll.resized.connect(_fit_manual_cards)
+		manuals_scroll.get_h_scroll_bar().value_changed.connect(func(_value: float):
+			_queue_manual_previews()
+		)
 	if content_tabs:
 		# Safety net: the TabContainer's combined minimum tracks the SELECTED
 		# tab, so a tab whose content minimum ever exceeds the stamp would
@@ -487,6 +507,9 @@ func _connect_signals() -> void:
 
 const RELATED_TAB_INDEX := 2
 const SCREENSHOTS_TAB_INDEX := 3
+const MANUALS_TAB_INDEX := 4
+const MANUAL_CARD_ASPECT_RATIO := 0.75
+const MANUAL_CARD_MAX_HEIGHT_DP := 240.0
 var _compact_layout := false
 var _small_layout := false
 var _stacked_header := false
@@ -547,6 +570,7 @@ func _apply_responsive_layout() -> void:
 	# strip's inline-vs-tab placement is only valid for the tier it was
 	# computed in. Idempotent.
 	_decide_screenshots_placement()
+	_fit_manual_cards()
 
 ## Stacked-header tier: the title gets its own full-width row and the action
 ## buttons drop to a left-aligned row directly beneath it (reparented out of
@@ -740,6 +764,7 @@ func _get_sheet_width(screen_width: float) -> float:
 	return minf(width_dp, screen_dp - H_MARGIN_DP) * ui_scale
 
 func set_game(game: GameResource) -> void:
+	_details_generation += 1
 	_current_game = game
 
 	if not is_node_ready():
@@ -762,6 +787,9 @@ func set_game(game: GameResource) -> void:
 
 func clear_content() -> void:
 	_current_game = null
+	_manual_entries.clear()
+	_manual_previews_queued = false
+	_details_generation += 1
 	_cover_load_generation += 1
 	if is_instance_valid(studio_row):
 		studio_row.visible = false
@@ -782,6 +810,7 @@ func clear_content() -> void:
 		content_tabs.current_tab = 0
 		content_tabs.set_tab_hidden(RELATED_TAB_INDEX, true)
 		content_tabs.set_tab_hidden(SCREENSHOTS_TAB_INDEX, true)
+		content_tabs.set_tab_hidden(MANUALS_TAB_INDEX, true)
 		_position_tab_badges.call_deferred()
 	if is_instance_valid(related_section):
 		related_section.visible = false
@@ -794,11 +823,17 @@ func clear_content() -> void:
 	_add_screenshot_card = null
 	_uploaded_thumb_count = 0
 	_screenshot_upload_in_flight = false
+	_remote_details_requested_for_game = 0
+	_uploaded_thumb_ids.clear()
 	if is_instance_valid(screenshots_section):
 		screenshots_section.visible = false
 	if is_instance_valid(screenshots_row):
 		for child in screenshots_row.get_children():
 			screenshots_row.remove_child(child)
+			child.queue_free()
+	if is_instance_valid(manuals_row):
+		for child in manuals_row.get_children():
+			manuals_row.remove_child(child)
 			child.queue_free()
 
 func _populate_basic_info(game: GameResource) -> void:
@@ -816,6 +851,7 @@ func _populate_basic_info(game: GameResource) -> void:
 	_setup_description_fold()
 	_populate_screenshots(game)
 	_populate_related_games(game)
+	_populate_manuals(game)
 
 func _populate_studio(game: GameResource) -> void:
 	if not is_instance_valid(studio_row):
@@ -1288,6 +1324,7 @@ func _populate_screenshots(game: GameResource) -> void:
 	_add_screenshot_card = null
 	_uploaded_thumb_count = 0
 	_screenshot_upload_in_flight = false
+	_uploaded_thumb_ids.clear()
 
 	# The strip lives whenever there's anything to show or the game can take
 	# uploads (RomM games always can, even with zero screenshots).
@@ -1306,7 +1343,7 @@ func _populate_screenshots(game: GameResource) -> void:
 	_update_screenshots_header()
 
 	if can_upload:
-		_fetch_user_screenshots(for_romm_id)
+		_ensure_remote_details(for_romm_id)
 
 	# Inline under the description when the Overview budget fits it, folded to
 	# its own tab otherwise; decided by pure arithmetic, no layout waits.
@@ -1421,13 +1458,18 @@ func _add_screenshot_upload_card() -> void:
 	_update_sdf_panel_geometry.call_deferred(card, material)
 	_add_screenshot_card = card
 
-## User-uploaded screenshots aren't in the library-sync payload (SimpleRomSchema
-## only carries scraped merged_screenshots); they come from the detailed rom
-## endpoint, merged across own (user_screenshots) and everyone's public shots
-## (all_user_screenshots), deduped by id.
-func _fetch_user_screenshots(for_romm_id: int) -> void:
+## Detailed RomM data merges uploaded screenshots across own (user_screenshots)
+## and everyone's public shots (all_user_screenshots), deduped by id.
+func _ensure_remote_details(for_romm_id: int) -> void:
+	if _remote_details_requested_for_game == for_romm_id:
+		return
+	_remote_details_requested_for_game = for_romm_id
+	_fetch_remote_details(for_romm_id)
+
+func _fetch_remote_details(for_romm_id: int) -> void:
+	var generation := _details_generation
 	SystemManager.network.fetch_game_details(for_romm_id, func(data: Dictionary, error: String):
-		if not is_instance_valid(self) or _current_game == null or _current_game.romm_id != for_romm_id:
+		if not is_instance_valid(self) or generation != _details_generation or _current_game == null or _current_game.romm_id != for_romm_id:
 			return
 		if error != "" or not data is Dictionary:
 			return
@@ -1441,16 +1483,110 @@ func _fetch_user_screenshots(for_romm_id: int) -> void:
 		var ids := by_id.keys()
 		ids.sort()
 		for id in ids:
+			if _uploaded_thumb_ids.has(id):
+				continue
 			var url := _screenshot_download_url(by_id[id])
 			if url == "":
 				continue
 			# Uploads lead the strip: after the + card and any earlier
 			# uploads, before the scraped thumbs.
+			_uploaded_thumb_ids[id] = true
 			_add_screenshot_thumb(url, for_romm_id, 1 + _uploaded_thumb_count)
 			_uploaded_thumb_count += 1
 			_screenshots_count += 1
 		_update_screenshots_header()
 	)
+
+# ==================== MANUALS ====================
+
+func _populate_manuals(game: GameResource) -> void:
+	if not is_instance_valid(manuals_row):
+		return
+	if game.source != "romm":
+		_set_manual_entries([])
+		return
+	_set_manual_owner(game.selected_sibling_id if game.selected_sibling_id > 0 else game.romm_id)
+
+func _set_manual_owner(romm_id: int) -> void:
+	if _current_game == null or _current_game.source != "romm":
+		return
+	if romm_id == _current_game.romm_id:
+		_set_manual_entries(_current_game.manual_entries)
+		return
+	# Every sibling already has a synchronized row. Use it instead of issuing a
+	# second details request just for manuals.
+	var sibling := DataManager.get_game_by_id(romm_id)
+	_set_manual_entries(sibling.manual_entries if sibling else [])
+
+func _set_manual_entries(entries: Array[Dictionary]) -> void:
+	var changed := JSON.stringify(_manual_entries) != JSON.stringify(entries)
+	_manual_entries = entries.duplicate(true)
+	if changed or manuals_row.get_child_count() != _manual_entries.size():
+		for child in manuals_row.get_children():
+			manuals_row.remove_child(child)
+			child.queue_free()
+		for entry in _manual_entries:
+			var card := ManualCard.new()
+			card.setup(entry)
+			manuals_row.add_child(card)
+	_fit_manual_cards()
+	_update_manuals_tab_visibility()
+	if not _manual_entries.is_empty() and content_tabs.current_tab == MANUALS_TAB_INDEX:
+		_queue_manual_previews()
+
+func _manual_content_viewport() -> Vector2:
+	var available_width := _get_sheet_width(_get_screen_size().x)
+	var margin := _content_root as MarginContainer
+	if margin:
+		available_width -= margin.get_theme_constant("margin_left") + margin.get_theme_constant("margin_right")
+	var hbox := _content_root.get_node_or_null(^"HBoxContainer") as HBoxContainer
+	if hbox and is_instance_valid(cover_container) and cover_container.visible:
+		available_width -= cover_container.size.x
+		available_width -= hbox.get_theme_constant("separation")
+	return Vector2(maxf(1.0, available_width), _compute_overview_budget())
+
+func _fit_manual_cards() -> void:
+	if not is_instance_valid(manuals_scroll) or manuals_row.get_child_count() == 0:
+		return
+	var available := _manual_content_viewport()
+	if available.x <= 1.0 or available.y <= 1.0:
+		return
+	# Cards may scroll horizontally when several manuals exist, but every card
+	# must fit the viewport itself rather than inflate the sheet's minimum size.
+	var height := minf(M3Units.dp(MANUAL_CARD_MAX_HEIGHT_DP), maxf(1.0, available.y - M3Units.dp(8)))
+	var width := height * MANUAL_CARD_ASPECT_RATIO
+	if width > available.x:
+		width = available.x
+		height = width / MANUAL_CARD_ASPECT_RATIO
+	for card in manuals_row.get_children():
+		if card is ManualCard:
+			card.custom_minimum_size = Vector2(width, height)
+	_queue_manual_previews()
+
+func _queue_manual_previews() -> void:
+	if _manual_previews_queued:
+		return
+	_manual_previews_queued = true
+	_load_manual_previews.call_deferred()
+
+func _load_manual_previews() -> void:
+	_manual_previews_queued = false
+	if _current_game == null or content_tabs.current_tab != MANUALS_TAB_INDEX:
+		return
+	# Only materialize visible cards and a small prefetch margin. Off-screen
+	# manuals keep their metadata/card but do not download or render a PDF yet.
+	var viewport := manuals_scroll.get_global_rect().grow(M3Units.dp(96))
+	for card in manuals_row.get_children():
+		if card is ManualCard and viewport.intersects(card.get_global_rect()):
+			card.load_preview()
+
+func _update_manuals_tab_visibility() -> void:
+	if not is_instance_valid(content_tabs):
+		return
+	content_tabs.set_tab_hidden(MANUALS_TAB_INDEX, _manual_entries.is_empty())
+	if _manual_entries.is_empty() and content_tabs.current_tab == MANUALS_TAB_INDEX:
+		content_tabs.current_tab = 0
+	_position_tab_badges.call_deferred()
 
 func _screenshot_download_url(entry: Dictionary) -> String:
 	var path := str(entry.get("download_path", ""))
@@ -1491,7 +1627,9 @@ func _upload_screenshot(path: String) -> void:
 		SystemManager.notifications.show_notification("Screenshot uploaded", SystemManager.notifications.Type.INFO)
 		if _current_game and _current_game.romm_id == for_romm_id:
 			var url := _screenshot_download_url(data)
-			if url != "":
+			var screenshot_key = data.get("id", url)
+			if url != "" and not _uploaded_thumb_ids.has(screenshot_key):
+				_uploaded_thumb_ids[screenshot_key] = true
 				_add_screenshot_thumb(url, for_romm_id, 1 + _uploaded_thumb_count)
 				_uploaded_thumb_count += 1
 				_screenshots_count += 1
@@ -1811,10 +1949,15 @@ func _on_sibling_selected(index: int) -> void:
 
 	if _current_game and selected_id != 0:
 		_current_game.selected_sibling_id = selected_id
+		_set_manual_owner(selected_id)
 
-		# Check if we need to fetch full sibling details (name/size unresolved from sync)
+		# Prefer the sibling's synchronized row over another network request.
 		if selected_id != _current_game.romm_id and not selected.get("name_resolved", false):
-			_fetch_sibling_details(selected_id, index)
+			var local_sibling := DataManager.get_game_by_id(selected_id)
+			if local_sibling and not local_sibling.file_name.is_empty():
+				_apply_sibling_details({"fs_name": local_sibling.file_name, "fs_size_bytes": local_sibling.file_size}, selected_id, index)
+			else:
+				_fetch_sibling_details(selected_id, index)
 			return
 
 		# Update display to show selected variant's info
@@ -1827,37 +1970,12 @@ func _on_sibling_selected(index: int) -> void:
 		DataManager.update_game(_current_game)
 
 func _fetch_sibling_details(sibling_id: int, dropdown_index: int) -> void:
-	"""Fetch full game details for a sibling to get proper file name with extension."""
+	"""Fetch full game details only when the synchronized row is unavailable."""
 	SystemManager.network.fetch_game_details(sibling_id, func(data: Dictionary, error: String):
 		if not is_instance_valid(self):
 			return
 		if error == "" and data.has("fs_name"):
-			var full_file_name = FSM.sanitize_server_filename(str(data.get("fs_name", "")))
-			if full_file_name == "":
-				push_error("[GameDetailsSheet] Rejected unsafe sibling file name from server: '" + str(data.get("fs_name", "")) + "'")
-				return
-
-			# Update the sibling data in _current_game
-			for i in range(_current_game.siblings.size()):
-				if _current_game.siblings[i].get("id", 0) == sibling_id:
-					_current_game.siblings[i]["file_name"] = full_file_name
-					_current_game.siblings[i]["file_size"] = data.get("fs_size_bytes", 0)
-					_current_game.siblings[i]["name_resolved"] = true
-					break
-
-			# Also update _sibling_options
-			if dropdown_index < _sibling_options.size():
-				_sibling_options[dropdown_index]["file_name"] = full_file_name
-				_sibling_options[dropdown_index]["file_size"] = data.get("fs_size_bytes", 0)
-				_sibling_options[dropdown_index]["name_resolved"] = true
-
-			# Save updated game data
-			DataManager.update_game(_current_game)
-
-			# Update the display
-			_update_file_info_display(_current_game)
-			_update_action_button()
-			_update_sync_ui()
+			_apply_sibling_details(data, sibling_id, dropdown_index)
 		else:
 			# Still update display with what we have
 			_update_file_info_display(_current_game)
@@ -1865,6 +1983,31 @@ func _fetch_sibling_details(sibling_id: int, dropdown_index: int) -> void:
 			_update_sync_ui()
 			DataManager.update_game(_current_game)
 	)
+
+func _apply_sibling_details(data: Dictionary, sibling_id: int, dropdown_index: int) -> void:
+	if _current_game == null:
+		return
+	var full_file_name = FSM.sanitize_server_filename(str(data.get("fs_name", "")))
+	if full_file_name == "":
+		push_error("[GameDetailsSheet] Rejected unsafe sibling file name from server: '" + str(data.get("fs_name", "")) + "'")
+		return
+
+	for i in range(_current_game.siblings.size()):
+		if _current_game.siblings[i].get("id", 0) == sibling_id:
+			_current_game.siblings[i]["file_name"] = full_file_name
+			_current_game.siblings[i]["file_size"] = data.get("fs_size_bytes", 0)
+			_current_game.siblings[i]["name_resolved"] = true
+			break
+
+	if dropdown_index < _sibling_options.size():
+		_sibling_options[dropdown_index]["file_name"] = full_file_name
+		_sibling_options[dropdown_index]["file_size"] = data.get("fs_size_bytes", 0)
+		_sibling_options[dropdown_index]["name_resolved"] = true
+
+	DataManager.update_game(_current_game)
+	_update_file_info_display(_current_game)
+	_update_action_button()
+	_update_sync_ui()
 
 func _setup_status_dropdown(game: GameResource) -> void:
 	if not status_dropdown:
