@@ -8,7 +8,8 @@
 	],
 	"os": [
 	  "windows",
-      "linux"
+      "linux",
+      "android"
 	]
   },
   "paths": {
@@ -52,6 +53,14 @@
 		  "XDG_DATA_HOME": "{emulator_dir}/.local/share",
 		  "XDG_CACHE_HOME": "{emulator_dir}/.cache"
 		}
+	  },
+	  "android": {
+		"action": "android.intent.action.VIEW",
+		"package": "com.crazyriddler.xbased",
+		"class": "com.crazyriddler.xbased.XbasedSetup",
+		"rom_delivery": "intent_data",
+		"mime_type": "application/octet-stream",
+		"grant_uri_permission": true
 	  }
 	}
   },
@@ -68,6 +77,11 @@
 		  "action_type": "download_repo",
 		  "github_repo": "crazyriddler/xbased",
 		  "asset_pattern": "^xbased-[0-9.]+-x86_64\\.AppImage$"
+		},
+		"android": {
+		  "action_type": "download_repo",
+		  "github_repo": "crazyriddler/xbased",
+		  "asset_pattern": "^xbased-[0-9.]+-android-arm64\\.apk$"
 		}
 	  }
 	},
@@ -88,6 +102,15 @@
 		  "source_pattern": "xbased-*.AppImage",
 		  "destination": "xbased",
 		  "replace": true
+		},
+		"android": {
+		  "action_type": "apk_install",
+		  "package_name": "com.crazyriddler.xbased",
+		  "expected_file": "xbased-*-android-arm64.apk",
+		  "validate": {
+			"action_type": "package_installed",
+			"package": "com.crazyriddler.xbased"
+		  }
 		}
 	  }
 	},
