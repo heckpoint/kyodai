@@ -6,6 +6,7 @@ class_name NetworkSubManager
 # All download logic moved to SystemManager.download
 
 const FSM = preload("res://managers/system_manager/filesystem_sub_manager.gd")
+const IdentityPolicy = preload("res://utils/identity/identity_policy.gd")
 
 signal network_status_changed(online: bool)
 signal authentication_failed()
@@ -1553,9 +1554,78 @@ func _extract_json_value(data, path: String):
 
 # ==================== ROMM SAVE API OPERATIONS ====================
 
+## Raw byte GET that preserves status, ETag, and body bytes.
+## callback(result: {status: int, body: PackedByteArray, etag: String, content_hash: String, error: String})
+func _fetch_raw_appdata_bytes(endpoint: String, extra_headers: Array, callback: Callable) -> void:
+	var http = _get_pooled_request()
+	http.timeout = HTTP_GET_TIMEOUT_SECONDS
+	var url = get_base_url().rstrip("/") + "/api" + endpoint
+	var headers = ["Authorization: " + _get_auth_header()]
+	headers.append_array(extra_headers)
+	var error = http.request(url, headers, HTTPClient.METHOD_GET)
+	if error != OK:
+		_return_request(http)
+		callback.call({"status": 0, "body": PackedByteArray(), "etag": "", "content_hash": "", "error": "Failed to start request: " + str(error)})
+		return
+
+	http.request_completed.connect(func(result, response_code, response_headers, body):
+		_return_request(http)
+		var etag := _extract_header(response_headers, "ETag")
+		var error_text := ""
+		if response_code == 401:
+			authentication_failed.emit()
+		if result != HTTPRequest.RESULT_SUCCESS:
+			error_text = "Request failed with result: " + str(result)
+		elif response_code >= 400 and response_code != 404:
+			error_text = "HTTP error: " + str(response_code)
+		var content_hash := IdentityPolicy.md5_bytes(body) if response_code == 200 and error_text == "" else ""
+		callback.call({
+			"status": response_code,
+			"body": body,
+			"etag": etag,
+			"content_hash": content_hash,
+			"error": error_text,
+		})
+	)
+
+## GET current app data. 200/304/404 are represented in result.status; transport errors use status 0.
+## callback(result: Dictionary)
+func fetch_appdata_value(ns_name: String, key: String, if_none_match: String = "", callback: Callable = Callable()) -> void:
+	var extra_headers: Array = []
+	if if_none_match != "":
+		extra_headers.append("If-None-Match: " + if_none_match)
+	var endpoint := "/users/me/appdata/" + ns_name.uri_encode() + "/" + key.uri_encode()
+	_fetch_raw_appdata_bytes(endpoint, extra_headers, func(result: Dictionary):
+		if result.get("status", 0) == 200 and result.get("error", "") == "":
+			var etag_hash := IdentityPolicy.normalize_etag(str(result.get("etag", "")))
+			if etag_hash != "" and etag_hash != str(result.get("content_hash", "")):
+				result["error"] = "App-data ETag does not match package bytes"
+		if callback.is_valid():
+			callback.call(result)
+	)
+
+## GET a pinned package by the appdata_hash recorded on a save.
+## callback(result: Dictionary)
+func fetch_pinned_appdata(content_hash: String, if_none_match: String = "", callback: Callable = Callable()) -> void:
+	if not IdentityPolicy.is_valid_hash(content_hash):
+		if callback.is_valid():
+			callback.call({"status": 422, "body": PackedByteArray(), "etag": "", "content_hash": "", "error": "Invalid appdata_hash"})
+		return
+	var extra_headers: Array = []
+	if if_none_match != "":
+		extra_headers.append("If-None-Match: " + if_none_match)
+	var endpoint := "/users/me/appdata-pinned/" + content_hash
+	_fetch_raw_appdata_bytes(endpoint, extra_headers, func(result: Dictionary):
+		if result.get("status", 0) == 200 and result.get("error", "") == "":
+			if str(result.get("content_hash", "")) != content_hash:
+				result["error"] = "Pinned app-data bytes do not match requested hash"
+		if callback.is_valid():
+			callback.call(result)
+	)
+
 ## Upload a save file to RomM via multipart/form-data
 ## callback(data: Dictionary, error: String)
-func upload_save(rom_id: int, file_path: String, emulator: String = "", slot: String = "", device_id: String = "", overwrite: bool = true, callback: Callable = Callable()) -> void:
+func upload_save(rom_id: int, file_path: String, emulator: String = "", slot: String = "", device_id: String = "", overwrite: bool = true, callback: Callable = Callable(), appdata_hash: String = "") -> void:
 	if not _is_online:
 		if callback.is_valid():
 			callback.call({}, "Not connected")
@@ -1564,6 +1634,10 @@ func upload_save(rom_id: int, file_path: String, emulator: String = "", slot: St
 	if not FSM.file_exists(file_path):
 		if callback.is_valid():
 			callback.call({}, "File not found: " + file_path)
+		return
+	if appdata_hash != "" and not IdentityPolicy.is_valid_hash(appdata_hash):
+		if callback.is_valid():
+			callback.call({}, "Invalid appdata_hash")
 		return
 
 	var file = FSM.open_file_read(file_path)
@@ -1591,6 +1665,8 @@ func upload_save(rom_id: int, file_path: String, emulator: String = "", slot: St
 		url += "&slot=" + slot.uri_encode()
 	if device_id != "":
 		url += "&device_id=" + device_id.uri_encode()
+	if appdata_hash != "":
+		url += "&appdata_hash=" + appdata_hash.uri_encode()
 
 	var headers = [
 		"Content-Type: multipart/form-data; boundary=" + boundary,

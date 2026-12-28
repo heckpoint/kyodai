@@ -35,6 +35,15 @@
 			}
 		}
 	},
+	"identity": {
+		"namespace": "identity",
+		"destination": "firmware",
+		"anchors": [
+			"nand/private/movable.sed",
+			"private/movable.sed"
+		],
+		"apply_force_pull_config": true
+	},
 	"resolution": {
 		"strategy": "azahar_ini",
 		"config_candidates": {

@@ -15,9 +15,13 @@
 	"paths": {
 		"default_saves": {
 			"_default": {
-				"directories": {},
-				"extensions": [],
-				"uses_folder_saves": false
+				"directories": {
+					"android": "{app_data}/x1box"
+				},
+				"extensions": [
+					"*"
+				],
+				"uses_folder_saves": true
 			}
 		},
 		"default_firmware": {
@@ -27,6 +31,29 @@
 				}
 			}
 		}
+	},
+	"identity": {
+		"namespace": "identity",
+		"destination": "config_key",
+		"destination_section": "sys.files",
+		"destination_key": "eeprom_path",
+		"destination_fallback": "{app_data}/x1box/eeprom.bin",
+		"anchors": [
+			"eeprom.bin"
+		]
+	},
+	"save_sync": {
+		"driver": "sigil",
+		"layout": "x1box",
+		"root": {
+			"section": "sys.files",
+			"key": "hdd_path",
+			"parent": true
+		},
+		"options": {
+			"hdd_path": "hdd_path"
+		},
+		"artifact": "{save_id_upper}"
 	},
 	"resolution": {
 		"strategy": "xemu_toml",

@@ -14,6 +14,7 @@
 [ext_resource type="Script" path="res://managers/launch_manager/m3u_sub_manager.gd" id="11_m3u"]
 [ext_resource type="Script" path="res://managers/launch_manager/update_sub_manager.gd" id="12_update"]
 [ext_resource type="Script" path="res://managers/launch_manager/android_task_sub_manager.gd" id="13_android_task"]
+[ext_resource type="Script" path="res://managers/launch_manager/identity_sub_manager.gd" id="14_identity"]
 
 [node name="LaunchManager" type="Node"]
 script = ExtResource("1_8h4fk")
@@ -56,3 +57,6 @@ script = ExtResource("12_update")
 
 [node name="AndroidTaskSubManager" type="Node" parent="."]
 script = ExtResource("13_android_task")
+
+[node name="IdentitySubManager" type="Node" parent="."]
+script = ExtResource("14_identity")

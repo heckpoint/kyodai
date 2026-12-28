@@ -377,6 +377,18 @@ func _end_force_install(emulator_id: String) -> void:
 	_force_install_step.erase(emulator_id)
 	_install_step_executions.erase(emulator_id)
 
+## Emits terminal install signals after identity packages have been attempted.
+func _finish_emulator_install_steps(emulator_id: String) -> void:
+	_install_step_executions.erase(emulator_id)
+	_create_emulator_save_directory(emulator_id)
+	_emulator_install_progress[emulator_id] = ""
+	if _pending_emulator_version.has(emulator_id):
+		_save_emulator_version(emulator_id, _pending_emulator_version[emulator_id])
+		_pending_emulator_version.erase(emulator_id)
+	_end_force_install(emulator_id)
+	install_steps_finished.emit(emulator_id)
+	launch_manager.emulator_extraction_completed.emit(emulator_id, true)
+
 ## Executes a single install step by index
 func _execute_install_step(emulator_id: String, step_index: int) -> bool:
 	var emulator = launch_manager.registry.get_emulator(emulator_id)
@@ -390,19 +402,15 @@ func _execute_install_step(emulator_id: String, step_index: int) -> bool:
 	var install_steps = emulator.get("install", [])
 	
 	if step_index >= install_steps.size():
-		# All steps completed successfully
-		_install_step_executions.erase(emulator_id)
-		_create_emulator_save_directory(emulator_id)
-		_emulator_install_progress[emulator_id] = ""
-		# Persist the version resolved during the first download step now that the
-		# install is fully complete. This avoids marking an emulator updated when a
-		# download or extraction actually failed partway through.
-		if _pending_emulator_version.has(emulator_id):
-			_save_emulator_version(emulator_id, _pending_emulator_version[emulator_id])
-			_pending_emulator_version.erase(emulator_id)
-		_end_force_install(emulator_id)
-		install_steps_finished.emit(emulator_id)
-		launch_manager.emulator_extraction_completed.emit(emulator_id, true)
+		if launch_manager.identity != null:
+			_emulator_install_progress[emulator_id] = "Installing identity package..."
+			launch_manager.identity.sync_for_emulator(emulator_id, func(result: Dictionary):
+				if str(result.get("status", "")) == "error":
+					push_warning("[EmulatorManager] Identity package provisioning deferred to launch: " + str(result.get("message", "unknown error")))
+				_finish_emulator_install_steps(emulator_id)
+			)
+			return true
+		_finish_emulator_install_steps(emulator_id)
 		return true
 	
 	var step = install_steps[step_index]

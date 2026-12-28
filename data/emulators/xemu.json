@@ -14,9 +14,15 @@
   "paths": {
 	"default_saves": {
 	  "_default": {
-		"directories": {},
-		"extensions": [],
-		"uses_folder_saves": false
+		"directories": {
+		  "windows": "{emulator_dir}",
+		  "linux": "{emulator_dir}",
+		  "android": "{app_data}"
+		},
+		"extensions": [
+		  "*"
+		],
+		"uses_folder_saves": true
 	  }
 	},
 	"default_firmware": {
@@ -27,6 +33,30 @@
 		}
 	  }
 	}
+  },
+  "identity": {
+	"namespace": "identity",
+	"destination": "config_key",
+	"destination_section": "sys.files",
+	"destination_key": "eeprom_path",
+	"destination_fallback": "{emulator_dir}/eeprom.bin",
+	"anchors": [
+	  "eeprom.bin"
+	]
+  },
+  "save_sync": {
+	"driver": "sigil",
+	"layout": "xemu",
+	"root": {
+	  "section": "sys.files",
+	  "key": "hdd_path",
+	  "parent": true
+	},
+	"options": {
+	  "hdd_path": "hdd_path",
+	  "eeprom_path": "eeprom_path"
+	},
+	"artifact": "{save_id_upper}"
   },
   "resolution": {
 	"strategy": "xemu_toml",

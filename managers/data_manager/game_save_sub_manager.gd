@@ -12,6 +12,7 @@ const CSM = preload("res://managers/system_manager/config_sub_manager.gd")
 const RSM = preload("res://managers/system_manager/resolution_sub_manager.gd")
 const _ContentHash = preload("res://utils/sync/content_hash.gd")
 const SaveLayout = preload("res://utils/filesystem/save_layout.gd")
+const SigilSaveSync = preload("res://utils/saves/sigil_save_sync.gd")
 const GameExtraction = preload("res://utils/filesystem/game_extraction.gd")
 const OperationLifecycle = preload("res://utils/filesystem/operation_lifecycle.gd")
 # Gavel is a global class (utils/sync/gavel.gd); no preload const needed.
@@ -293,7 +294,37 @@ func _init_strategies() -> void:
 		},
 	}
 
+
+var _sigil_strategies: Dictionary = {}
+
+func _uses_sigil_save_driver(emulator_id: String) -> bool:
+	return SigilSaveSync.is_sigil_driver(emulator_id)
+
+func _sigil_save_strategy(emulator_id: String) -> Dictionary:
+	if _sigil_strategies.has(emulator_id):
+		return _sigil_strategies[emulator_id]
+	var strategy := {
+		"validate": func(tid: String) -> String:
+			return "" if tid != "" else "No title ID available for this game. Launch it once to extract the ID.",
+		"discover": func(_dir: String, game: GameResource) -> Array[Dictionary]:
+			return SigilSaveSync.discover(game, emulator_id),
+		"resolve_path": func(_dir: String, game: GameResource) -> String:
+			return SigilSaveSync.snapshot_path(game, emulator_id),
+		"extract_dest": func(_save_dir: String, _record_path: String, game: GameResource, _zip: String) -> String:
+			return SigilSaveSync.snapshot_path(game, emulator_id).get_base_dir(),
+		"save_name": func(game: GameResource, _path: String) -> String:
+			return SigilSaveSync.artifact_base_name(game, emulator_id),
+		"zip": func(src: String, dst: String, game: GameResource) -> bool:
+			return SigilSaveSync.collect_for_upload(game, emulator_id, src, dst),
+		"unpack": func(zip_path: String, record_path: String, game: GameResource, _operation_token: Dictionary = {}):
+			return SigilSaveSync.restore_to_snapshot(game, emulator_id, zip_path, record_path),
+	}
+	_sigil_strategies[emulator_id] = strategy
+	return strategy
+
 func _get_strategy(emulator_id: String, strategy_name: String) -> Callable:
+	if _uses_sigil_save_driver(emulator_id):
+		return _sigil_save_strategy(emulator_id).get(strategy_name, Callable())
 	# Strategies are keyed by architecture family so forks (nethersx2,
 	# x360-mobile, ...) share their parent emulator's save handling.
 	var key = emulator_id
@@ -330,6 +361,8 @@ func _cleanup_temp_dir(file_path: String) -> void:
 ## This is the "fallback" path based purely on the emulator JSON configuration.
 ## Optional platform_slug for resolving platform-specific paths (e.g., RetroArch {core_name}, Dolphin ngc/wii)
 func resolve_default_save_directory(emulator_id: String, platform_slug: String = "", core_id: String = "") -> String:
+	if _uses_sigil_save_driver(emulator_id):
+		return SigilSaveSync.save_root(emulator_id, platform_slug)
 	var emulator = LaunchManager.get_emulator(emulator_id)
 	if emulator.is_empty():
 		return ""
@@ -384,6 +417,11 @@ func _get_save_config(emulator_id: String, platform_slug: String, core_id: Strin
 ## is actively being used.
 func resolve_save_directories(emulator_id: String, platform_slug: String = "", core_id: String = "") -> Array[String]:
 	var candidates: Array[String] = []
+	if _uses_sigil_save_driver(emulator_id):
+		var root := SigilSaveSync.save_root(emulator_id, platform_slug)
+		if root != "":
+			candidates.append(root)
+		return candidates
 	
 	var emulator = LaunchManager.get_emulator(emulator_id)
 	if emulator.is_empty():
@@ -838,6 +876,8 @@ func _migrate_legacy_disc_saves(save_dir: String, game: GameResource, extensions
 	return results
 
 func uses_folder_saves(emulator_id: String, platform_slug: String = "", core_id: String = "") -> bool:
+	if _uses_sigil_save_driver(emulator_id):
+		return true
 	var config: Dictionary = _get_save_config(emulator_id, platform_slug, core_id)
 	return config.get("uses_folder_saves", false)
 
@@ -2096,6 +2136,14 @@ func _get_extract_dest(emulator_id: String, save_dir: String, record_path: Strin
 ## This is the single source for archive shape, owned commit root, upload root,
 ## post-restore destination, and sync-boundary selection.
 func _get_save_layout(emulator_id: String, save_dir: String, record_path: String, game: GameResource, zip_file_name: String = "") -> Dictionary:
+	if _uses_sigil_save_driver(emulator_id):
+		var snapshot := SigilSaveSync.snapshot_path(game, emulator_id)
+		return {
+			"extract_dest": snapshot.get_base_dir(),
+			"commit_root": snapshot.get_base_dir(),
+			"archive_root": "",
+			"boundary_path": record_path if record_path != "" else snapshot,
+		}
 	var architecture: String = LaunchManager.registry.get_emulator_architecture(emulator_id)
 	var layout := SaveLayout.policy(architecture, game.platform_slug)
 	var extract_dest := _get_extract_dest(emulator_id, save_dir, record_path, game, zip_file_name)
@@ -2139,7 +2187,7 @@ func _get_save_name_for_upload(emulator_id: String, game: GameResource, local_fi
 ## strategy and the default path.
 func _zip_emulator_save(emulator_id: String, source_path: String, zip_path: String, game: GameResource) -> bool:
 	var architecture: String = LaunchManager.registry.get_emulator_architecture(emulator_id)
-	var needs_custom_packing: bool = architecture in ["azahar", "ppsspp"] or (architecture == "retroarch" and game.platform_slug in ["psp", "3ds"])
+	var needs_custom_packing: bool = _uses_sigil_save_driver(emulator_id) or architecture in ["azahar", "ppsspp"] or (architecture == "retroarch" and game.platform_slug in ["psp", "3ds"])
 	var zip_ok := false
 	if needs_custom_packing:
 		var strategy = _get_strategy(emulator_id, "zip")
@@ -2808,6 +2856,9 @@ func _execute_save_upload(game: GameResource, emulator_id: String, upload: Dicti
 	var original_path = upload.local.file_path
 	var is_folder_save = uses_folder_saves(emulator_id, game.platform_slug, _get_core_id_for_save_resolution(emulator_id, game))
 	print("[GameSaveSubManager] Uploading local save '" + original_path + "' as '" + upload_file_name + "'")
+	var appdata_hash := ""
+	if LaunchManager.identity != null:
+		appdata_hash = LaunchManager.identity.appdata_hash_for_upload(game, emulator_id, upload)
 
 	if is_folder_save:
 		var save_name = _get_save_name_for_upload(emulator_id, game, original_path)
@@ -2834,7 +2885,8 @@ func _execute_save_upload(game: GameResource, emulator_id: String, upload: Dicti
 				if FSM.file_exists(zip_path):
 					FSM.delete_file(zip_path)
 				_cleanup_temp_dir(zip_path)
-				_on_upload_response(game, emulator_id, upload, data, error, device_id, current_timestamp, on_done)
+				_on_upload_response(game, emulator_id, upload, data, error, device_id, current_timestamp, on_done),
+			appdata_hash
 		)
 	else:
 		SystemManager.network.upload_save(
@@ -2842,7 +2894,8 @@ func _execute_save_upload(game: GameResource, emulator_id: String, upload: Dicti
 			func(data: Dictionary, error: String):
 				if original_path.contains("user://temp/saves/") and FSM.file_exists(original_path):
 					FSM.delete_file(original_path)
-				_on_upload_response(game, emulator_id, upload, data, error, device_id, current_timestamp, on_done)
+				_on_upload_response(game, emulator_id, upload, data, error, device_id, current_timestamp, on_done),
+			appdata_hash
 		)
 
 ## Handles the upload response: records the boundary on success, runs the
@@ -2984,6 +3037,18 @@ func _save_mutation_root(record_path: String, layout: Dictionary, folder_save: b
 ## Executes one download operation: fetch, confirm, extract (folder saves and
 ## zip-packaged file saves), and record the gavel bookkeeping boundary.
 func _execute_save_download(game: GameResource, emulator_id: String, remote: Dictionary, local, device_id: String, current_timestamp: String, on_done: Callable) -> void:
+	if LaunchManager.identity == null:
+		_execute_save_download_inner(game, emulator_id, remote, local, device_id, current_timestamp, on_done)
+		return
+	LaunchManager.identity.prepare_for_save_download(game, emulator_id, remote, func(result: Dictionary):
+		if result.get("ready", false):
+			_execute_save_download_inner(game, emulator_id, remote, local, device_id, current_timestamp, on_done)
+		else:
+			push_warning("[GameSaveSubManager] Save restore blocked by identity policy: " + str(result.get("message", "unknown error")))
+			on_done.call(false)
+	)
+
+func _execute_save_download_inner(game: GameResource, emulator_id: String, remote: Dictionary, local, device_id: String, current_timestamp: String, on_done: Callable) -> void:
 	var save_id = remote.get("id", 0)
 	var file_name = FSM.sanitize_server_filename(str(remote.get("file_name", "save")))
 	if file_name == "":
@@ -3319,7 +3384,7 @@ func _auto_upload_after_scan(game: GameResource, emulator_id: String, local_save
 				# Continue with upload anyway if we can't check
 				var fallback_ops: Array = []
 				for local in local_saves:
-					fallback_ops.append({"local": local})
+					fallback_ops.append({"local": local, "skip_appdata_hash": true})
 				_perform_auto_upload(game, emulator_id, fallback_ops, resolved_device_id)
 				return
 
@@ -3365,7 +3430,7 @@ func _auto_upload_after_scan(game: GameResource, emulator_id: String, local_save
 					# content living under a different server file_name
 					if remote == null and not _find_slot_parity_remote(remote_by_name.values(), verdict.hash_info.hash).is_empty():
 						continue
-					upload_ops.append({"local": local})
+					upload_ops.append({"local": local, "remote": remote})
 				elif verdict.decision.action == "conflict":
 					conflict_pairs.append({"local": local, "remote": remote})
 
@@ -3379,7 +3444,7 @@ func _auto_upload_after_scan(game: GameResource, emulator_id: String, local_save
 						var headless_remote_mtime: int = parse_iso_timestamp(pair.remote.get("updated_at", ""))
 						if headless_local_mtime > headless_remote_mtime:
 							push_warning("[GameSaveSubManager] headless: conflict on '" + pair.local.file_name + "' - local is newer, force uploading")
-							upload_ops.append({"local": pair.local, "force": true})
+							upload_ops.append({"local": pair.local, "remote": pair.get("remote"), "force": true})
 						else:
 							push_warning("[GameSaveSubManager] headless: conflict on '" + pair.local.file_name + "' - server is newer, downloading")
 							headless_downloads.append(pair)
@@ -3405,7 +3470,7 @@ func _auto_upload_after_scan(game: GameResource, emulator_id: String, local_save
 							# legitimate only here: explicit user keep-local)
 							print("[GameSaveSubManager] User chose to keep local save, proceeding with upload")
 							for pair in conflict_pairs:
-								upload_ops.append({"local": pair.local, "force": true})
+								upload_ops.append({"local": pair.local, "remote": pair.get("remote"), "force": true})
 							_perform_auto_upload(game, emulator_id, upload_ops, resolved_device_id)
 						"server":
 							# User chose the server copy: download it now so the
@@ -3461,7 +3526,11 @@ func _perform_auto_upload(game: GameResource, emulator_id: String, upload_ops: A
 			_end_save_sync(_save_sync_key(game, emulator_id))
 
 	for op in upload_ops:
-		_execute_save_upload(game, emulator_id, {"local": op.local, "remote": null}, device_id, current_timestamp, op.get("force", false), on_one_done)
+		_execute_save_upload(game, emulator_id, {
+			"local": op.local,
+			"remote": op.get("remote"),
+			"skip_appdata_hash": op.get("skip_appdata_hash", false),
+		}, device_id, current_timestamp, op.get("force", false), on_one_done)
 
 ## Startup recovery sweep: checks the most recently launched game for a local
 ## save that no longer matches its last sync boundary (e.g. the OS killed

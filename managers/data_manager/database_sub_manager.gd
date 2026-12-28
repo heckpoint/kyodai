@@ -2871,3 +2871,22 @@ func clear_romm_device_id() -> void:
 	if not _is_db_ready:
 		return
 	query_bool("DELETE FROM cache_metadata WHERE key = 'romm_device_id'")
+
+
+func get_identity_record(record_key: String) -> Dictionary:
+	if not _is_db_ready:
+		return {}
+	var rows := query_array("SELECT value FROM cache_metadata WHERE key = ?", ["identity_record:v1:" + record_key])
+	if rows.is_empty():
+		return {}
+	var parsed = JSON.parse_string(str(rows[0].get("value", "{}")))
+	return parsed if parsed is Dictionary else {}
+
+
+func set_identity_record(record_key: String, record: Dictionary) -> bool:
+	if not _is_db_ready:
+		return false
+	return query_bool(
+		"INSERT OR REPLACE INTO cache_metadata (key, value) VALUES (?, ?)",
+		["identity_record:v1:" + record_key, JSON.stringify(record)]
+	)

@@ -18,6 +18,7 @@ const M3UManager := preload("res://managers/launch_manager/m3u_sub_manager.gd")
 const UpdateManager := preload("res://managers/launch_manager/update_sub_manager.gd")
 const AndroidTaskManager := preload("res://managers/launch_manager/android_task_sub_manager.gd")
 const PortManager := preload("res://managers/launch_manager/port_sub_manager.gd")
+const IdentityManager := preload("res://managers/launch_manager/identity_sub_manager.gd")
 
 # Pending-launch orchestration state
 var _pending_launches: Dictionary = {}  # emulator_id -> Array of {game, callback}
@@ -87,6 +88,7 @@ signal port_catalog_updated()
 @onready var m3u: M3UManager = $M3USubManager
 @onready var update: UpdateManager = $UpdateSubManager
 @onready var android_tasks: AndroidTaskManager = $AndroidTaskSubManager
+@onready var identity: IdentityManager = $IdentitySubManager
 var shuffler: ShufflerManager
 var steam: SteamManager
 var ports: PortSubManager
@@ -865,7 +867,7 @@ func _abort_deleted_game_launch(game: GameResource, on_failed: Callable = Callab
 		on_failed.call()
 	return true
 
-func _ensure_prerequisites(game: GameResource, emulator_id: String, on_ready: Callable, prepare_game: bool = true, is_shuffler: bool = false, rom_path_override: String = "", on_failed: Callable = Callable()) -> bool:
+func _ensure_prerequisites(game: GameResource, emulator_id: String, on_ready: Callable, prepare_game: bool = true, is_shuffler: bool = false, rom_path_override: String = "", on_failed: Callable = Callable(), identity_checked: bool = false) -> bool:
 	var emu = registry.get_emulator(emulator_id)
 	var emulator_name = RegistrySubManager.get_emulator_display_name(emu, emulator_id)
 	
@@ -1017,13 +1019,29 @@ func _ensure_prerequisites(game: GameResource, emulator_id: String, on_ready: Ca
 				# shuffler launches would otherwise re-enter with default args
 				# (prepare_game=true, is_shuffler=false, no rom override) and prep
 				# against the relative game.file_path instead of the temp copy.
-				await _ensure_prerequisites(pending_game, pending.emulator_id, pending_callback, pending.get("prepare_game", true), pending.get("is_shuffler", false), pending.get("rom_path_override", ""), pending.get("on_failed", Callable()))
+				await _ensure_prerequisites(pending_game, pending.emulator_id, pending_callback, pending.get("prepare_game", true), pending.get("is_shuffler", false), pending.get("rom_path_override", ""), pending.get("on_failed", Callable()), true)
 			for i in range(matching_indices.size() - 1, -1, -1):
 				_pending_firmware_launches.remove_at(matching_indices[i])
 		, core_id_for_firmware)
 		
 		return false
-	
+
+	# Identity app-data packages overlay identity after general firmware is ready.
+	if not identity_checked and identity != null:
+		identity.sync_for_game(game, emulator_id, func(result: Dictionary):
+			if str(result.get("status", "")) == "error":
+				var message := "Identity package setup failed: " + str(result.get("message", "unknown error"))
+				push_error("[LaunchManager] " + message)
+				SystemManager.notifications.show_notification(message, SystemManager.notifications.Type.ERROR)
+				_abort_launch_overlay()
+				_end_launch(game.romm_id)
+				if on_failed.is_valid():
+					on_failed.call()
+				return
+			_ensure_prerequisites(game, emulator_id, on_ready, prepare_game, is_shuffler, rom_path_override, on_failed, true)
+		)
+		return false
+
 	if _abort_deleted_game_launch(game, on_failed):
 		return false
 	if prepare_game:

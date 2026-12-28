@@ -15,9 +15,13 @@
   "paths": {
 	"default_saves": {
 	  "_default": {
-		"directories": {},
-		"extensions": [],
-		"uses_folder_saves": false
+		"directories": {
+		  "all": "{emulator_dir}/hdd"
+		},
+		"extensions": [
+		  "*"
+		],
+		"uses_folder_saves": true
 	  }
 	},
 	"default_firmware": {
@@ -25,6 +29,53 @@
 		"directories": {}
 	  }
 	}
+  },
+  "identity": {
+	"namespace": "identity",
+	"destination": "data_dir",
+	"data_dir_marker": "xbased.ini",
+	"data_dir_candidates": {
+	  "windows": [
+		"{emulator_dir}"
+	  ],
+	  "linux": [
+		"{home}/.local/share/xbased"
+	  ],
+	  "macos": [
+		"{home}/Library/Application Support/xbased"
+	  ],
+	  "android": [
+		"/storage/emulated/0/xbased",
+		"{app_data}"
+	  ]
+	},
+	"package_strip_single_root": true
+  },
+  "save_sync": {
+	"driver": "sigil",
+	"layout": "xbased",
+	"config_candidates": {
+	  "windows": [
+		"{emulator_dir}/xbased.ini"
+	  ],
+	  "linux": [
+		"{home}/.local/share/xbased/xbased.ini"
+	  ],
+	  "macos": [
+		"{home}/Library/Application Support/xbased/xbased.ini"
+	  ],
+	  "android": [
+		"/storage/emulated/0/xbased/xbased.ini",
+		"{app_data}/xbased.ini"
+	  ]
+	},
+	"root": {
+	  "section": "",
+	  "key": "hdd",
+	  "default": "hdd"
+	},
+	"options": {},
+	"artifact": "{save_id_upper}"
   },
   "resolution": {
 	"strategy": "none"
