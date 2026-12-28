@@ -91,6 +91,16 @@ static func is_material_shareable() -> bool:
 static func is_geometry_only() -> bool:
 	return false
 
+## Replacement media effects (e.g. physical_case) draw the cover themselves and
+## ask EffectStack to hide the automatic "base" layer while visible.
+func replaces_base_media() -> bool:
+	return false
+
+## Optional per-game context (platform, cover palette, title) supplied by
+## GameCard via EffectStack so layers never query the database per frame.
+func set_game_context(_game: GameResource) -> void:
+	pass
+
 ## Whether EffectThemeAdapter converts this effect's settings when dark mode
 ## toggles. Theme-independent effects — shine's highlight band, which must
 ## stay bright on any background — override this to return false; their

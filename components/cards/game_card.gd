@@ -43,6 +43,8 @@ func m3_refresh_focus_palette(cover_url: String) -> void:
 	game.cover_secondary_color = updated_game.cover_secondary_color
 	game.cover_tertiary_color = updated_game.cover_tertiary_color
 	game.cover_colors_version = updated_game.cover_colors_version
+	if _media_stack:
+		_media_stack.set_game_context(game)
 
 func set_game_with_priority(value: GameResource, high_priority: bool):
 	if game == value:
@@ -448,6 +450,7 @@ func _build_media_stack():
 		# node-less stack (it has no geometry of its own to clip against).
 		_media_stack.set_clip_children(false)
 
+	_media_stack.set_game_context(game)
 	_sync_compositor_enabled()
 
 	# Cached cover textures already include mipmaps. Sample them explicitly so
@@ -1060,6 +1063,8 @@ func set_placeholder(enabled: bool) -> void:
 
 func _update_display():
 	_update_setup_badges()
+	if _media_stack:
+		_media_stack.set_game_context(game)
 	if not game or not is_node_ready():
 		return
 	_update_present_wrap()
@@ -1069,6 +1074,8 @@ func _update_display():
 
 func _update_display_with_priority(high_priority: bool):
 	_update_setup_badges()
+	if _media_stack:
+		_media_stack.set_game_context(game)
 	if not game or not is_node_ready():
 		return
 	_update_present_wrap()

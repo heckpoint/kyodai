@@ -5,7 +5,7 @@ uniform vec2 card_size = vec2(202.0, 270.0);
 uniform float corner_radius_pixels = 0.0;
 uniform float total_inset_pixels = 0.0;
 
-// Case wrap insets: asymmetric strips claimed by the wrap (top banner, left spine)
+// Asymmetric top/left aperture insets (used by launch transition choreography)
 uniform float wrap_inset_top_pixels = 0.0;
 uniform float wrap_inset_left_pixels = 0.0;
 

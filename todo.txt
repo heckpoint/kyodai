@@ -8,12 +8,6 @@ armada support
 ## romm (prs):
 	-romm extract rom metadata & icons https://github.com/rommapp/romm/pull/5556
 	-netplay (emufii model) https://github.com/rommapp/romm/pull/5486 & https://github.com/rommapp/romm/issues/5489
-	-identity https://github.com/rommapp/romm/pull/6053
-		- add to emu installs & saves
-		- metadata tags for saves w/ emu user?
-		- identity packages in bios optional during install steps
-		- leaving 3ds in a weird spot. force pull user identity as bios
-		- finish xbox save sync (xemu & xbased)
 	
 ## configs
 	- online compat database scan perhaps?
@@ -26,8 +20,8 @@ armada support
 	flex-grid sizes and card widgets (random, etc..)
 	widgets (snap to screen regions? snap to grid?)
 		- game title, etc
-	x "case wrap" card effect (spine + label, maybe varying by platform?)
-	3d case effect
+	x 3d keep-case card effect ("physical_case" layer + Physical preset)
+	loose cartridge case effect (GB/GBC/GBA/DS carts)
 	panels/layouts/draggable ui elements? (split containers?)
 	color presets (platform/game/custom)
 	'controls/info bar'

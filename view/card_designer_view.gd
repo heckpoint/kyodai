@@ -134,6 +134,7 @@ func _setup_ui():
 
 	# Base effects designer
 	_base_effect_designer = EffectDesignerUI.new()
+	_base_effect_designer.display_names["physical_case"] = "3D Case"
 	_base_effect_designer.use_internal_scroll = false
 	_base_effect_designer.custom_kind = "card"
 	_base_effect_designer.allow_multiple = true
@@ -145,6 +146,7 @@ func _setup_ui():
 
 	# Focus effects designer
 	_focus_effect_designer = EffectDesignerUI.new()
+	_focus_effect_designer.display_names["physical_case"] = "3D Case"
 	_focus_effect_designer.use_internal_scroll = false
 	_focus_effect_designer.custom_kind = "card"
 	_focus_effect_designer.allow_multiple = true
@@ -211,6 +213,16 @@ func _load_current_config():
 	# Remove stale keys
 	_current_config.erase("corner_radius")
 	_current_config.erase("art_rounding")
+	# Strip retired case_wrap layers (superseded by the 3D Case effect) so
+	# upgraded user configs don't show dead entries in Card Designer.
+	for list_key in ["effects", "focus_effects"]:
+		if _current_config.get(list_key) is Array:
+			var kept: Array = []
+			for entry in _current_config[list_key]:
+				if entry is Dictionary and entry.get("effect_id", "") == "case_wrap":
+					continue
+				kept.append(entry)
+			_current_config[list_key] = kept
 	EffectDesignerUI.ensure_card_layer_ids(_current_config)
 	
 	var rounding_value = _current_config.get("card_rounding", 0.12)
