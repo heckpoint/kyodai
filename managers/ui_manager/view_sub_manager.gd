@@ -16,6 +16,8 @@ var _platform_tabs: Dictionary[String, Control] = {}
 
 const FAVORITES_TAB_TITLE := "Favorites"
 var _favorites_tab: Control = null
+const PORTS_TAB_TITLE := "Ports"
+var _ports_tab: Control = null
 
 func _ready():
 	ui_manager = get_parent()
@@ -171,6 +173,9 @@ func _setup_collection_tabs() -> void:
 		var item_type: String = item.get("type", "")
 		if item_type == "favorites":
 			_add_favorites_tab()
+			continue
+		if item_type == "ports":
+			_add_ports_tab()
 			continue
 		if item_type == "platform":
 			var platform_slug: String = item.get("data", {}).get("platform_slug", "")
@@ -360,6 +365,53 @@ func _remove_favorites_tab() -> void:
 		_favorites_tab.queue_free()
 	_favorites_tab = null
 
+func _add_ports_tab() -> void:
+	if _ports_tab and is_instance_valid(_ports_tab):
+		return
+	var tab = Control.new()
+	tab.name = PORTS_TAB_TITLE
+	tab.visible = false
+	_tab_container.add_child(tab)
+	_ports_tab = tab
+
+
+func _ensure_ports_setup() -> bool:
+	if _views.has(PORTS_TAB_TITLE):
+		return true
+	if not _ports_tab or not is_instance_valid(_ports_tab):
+		return false
+
+	var library_scene = load(_library_scene_path)
+	var ports_view = library_scene.instantiate()
+	ports_view.set_script(preload("res://view/ports_view.gd"))
+	ports_view.view_name = PORTS_TAB_TITLE
+	ports_view.library_mode = "ports"
+	_ports_tab.add_child(ports_view)
+	_views[PORTS_TAB_TITLE] = ports_view
+
+	if ports_view.has_signal("hero_game_changed"):
+		ports_view.hero_game_changed.connect(ui_manager._on_hero_game_changed)
+
+	return true
+
+
+func _remove_ports_tab() -> void:
+	if _current_view and _current_view.view_name == PORTS_TAB_TITLE:
+		switch_to_tab("Home")
+
+	if _views.has(PORTS_TAB_TITLE):
+		var view = _views[PORTS_TAB_TITLE]
+		_views.erase(PORTS_TAB_TITLE)
+		if view and is_instance_valid(view):
+			view.queue_free()
+
+	if _ports_tab and is_instance_valid(_ports_tab):
+		if _ports_tab.get_parent() == _tab_container:
+			_tab_container.remove_child(_ports_tab)
+		_ports_tab.queue_free()
+		_ports_tab = null
+
+
 func _collection_tab_title(collection_id: int) -> String:
 	return "Collection_%d" % collection_id
 
@@ -415,6 +467,8 @@ func _on_tab_changed(tab_idx: int):
 		_ensure_library_setup()
 	if tab_title == FAVORITES_TAB_TITLE:
 		_ensure_favorites_setup()
+	if tab_title == PORTS_TAB_TITLE:
+		_ensure_ports_setup()
 	if _is_collection_tab_title(tab_title):
 		_ensure_collection_setup(_get_collection_id_from_tab_title(tab_title))
 	if _is_platform_tab_title(tab_title):
@@ -511,12 +565,14 @@ func _rebuild_views(reason: String, use_true: bool = false) -> void:
 			home_view.rebuild_grid(use_true)
 		else:
 			home_view.mark_for_rebuild(reason, use_true)
-	if _views.has("Library"):
-		var library_view = _views["Library"]
-		if is_current_view("Library") and not any_dialog_open:
-			library_view.rebuild_grid(use_true)
+	for view_name in _views.keys():
+		var view = _views[view_name]
+		if not (view is LibraryView):
+			continue
+		if is_current_view(view_name) and not any_dialog_open:
+			view.rebuild_grid(use_true)
 		else:
-			library_view.mark_for_rebuild(reason, use_true)
+			view.mark_for_rebuild(reason, use_true)
 	# If Library has never been instantiated, it will be built fresh when first shown.
 
 func mark_view_for_rebuild(view_name: String, reason: String) -> void:

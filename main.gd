@@ -598,15 +598,16 @@ func _handle_ui_cancel() -> void:
 	if M3Overlay.is_showing("side_sheet"):
 		return
 
-	# If in Library view with an active search, clear the search first
+	# If in a unified grid view (Library or Ports) with an active search, clear
+	# the search first. Other tabs preserve their own layout/filter state.
 	var current_view = UIManager.get_current_view()
-	if current_view and current_view.view_name == "Library" and current_view.has_method("try_clear_search"):
+	if current_view is LibraryView and current_view.uses_platform_indicator and current_view.has_method("try_clear_search"):
 		if current_view.try_clear_search():
 			return
 
 	# Then clear active library filters (e.g. a studio filter from the
 	# details sheet) before falling through to grid escape / Home.
-	if current_view and current_view.view_name == "Library" and current_view.has_method("try_clear_filters"):
+	if current_view is LibraryView and current_view.uses_platform_indicator and current_view.has_method("try_clear_filters"):
 		if current_view.try_clear_filters():
 			return
 

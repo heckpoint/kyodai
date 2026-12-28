@@ -193,6 +193,16 @@ static func _preset(s: SettingsVar) -> SettingsVar:
 # Internal pinned navigation shortcuts (managed by NavigationSubManager)
 @export var nav_pinned_shortcuts := SettingsVar.new(Type.ARRAY, [], State.INTERNAL, "Pinned Navigation Shortcuts")
 
+# Root folder for installed native ports/recomps (binaries, configs and their
+# provisioned ROMs). Empty string means the platform default: `user://ports/`
+# on desktop, `<games_root_folder>/ports/` on Android (shared storage so other
+# apps can open staged ROMs via the file picker).
+@export var ports_root_folder := SettingsVar.new(Type.STRING, "", State.INTERNAL, "Ports Installation Folder")
+
+# Per-port local state (never synced to RomM): installed version/executable,
+# last_played, play_seconds, present-wrap state and optional user ROM overrides.
+@export var port_states := SettingsVar.new(Type.DICTIONARY, {}, State.INTERNAL, "Port Library State")
+
 @export_subgroup("Updates")
 @export var update_check_on_startup := SettingsVar.new(Type.BOOL, true, State.ENABLED, "Check for Updates on Startup", "Check GitHub for a newer Kyodai release when the app starts")
 # Default Experimental while the app is in alpha: every release is currently a

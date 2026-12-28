@@ -121,7 +121,7 @@ func finalize_once(session: GameSession, exit_code: int = 0, reason: String = "e
 	else:
 		_delete_pending_record(session.pending_path)
 	_commit_play_seconds(session, elapsed)
-	if session.game:
+	if session.game and session.game.source != "port":
 		DataManager.set_game_user_props(session.game, {"now_playing": false}, true, false)
 	session_finalized.emit(session, exit_code)
 	session_changed.emit(session)
@@ -132,6 +132,9 @@ func game_for_record(romm_id: int) -> GameResource:
 	if romm_id > 0:
 		return DataManager.get_game_by_id(romm_id)
 	if romm_id < 0:
+		var port_game: GameResource = LaunchManager.ports.get_game_by_romm_id(romm_id)
+		if port_game:
+			return port_game
 		for game in LaunchManager.steam_create_game_resources():
 			if game.romm_id == romm_id:
 				return game
@@ -450,7 +453,16 @@ func _should_credit_playtime(session: GameSession) -> bool:
 
 ## Seams for isolated characterization tests and future non-DB session writers.
 func _commit_play_seconds(session: GameSession, seconds: int) -> void:
-	if seconds <= 0 or session.romm_id <= 0 or not _should_credit_playtime(session):
+	if seconds <= 0 or not _should_credit_playtime(session):
+		return
+	# Ports use negative synthetic IDs and local Settings state, so handle them
+	# before the positive RomM ID guard used by database-backed games.
+	if session.game and session.game.source == "port":
+		session.game.play_seconds += seconds
+		LaunchManager.ports.record_play_seconds(session.game, seconds)
+		print("[SessionManager] Port session playtime for ", session.title, ": ", seconds, "s")
+		return
+	if session.romm_id <= 0:
 		return
 	if session.game:
 		session.game.play_seconds += seconds
@@ -460,6 +472,10 @@ func _commit_play_seconds(session: GameSession, seconds: int) -> void:
 func _should_upload_saves(session: GameSession) -> bool:
 	# Standalone emulator sessions have no library save-sync identity. Steam's
 	# negative IDs remain valid and continue through the normal game path.
+	# Ports use a real matched ROM id plus a layout-derived emulator tag and only
+	# upload when a verified or user-selected save layout exists.
+	if session.game and session.game.source == "port":
+		return DataManager.has_port_save_layout(session.game)
 	return not session.is_shuffler() and session.romm_id != 0
 
 func _queue_save_upload(session: GameSession, _reason: String) -> void:
@@ -469,6 +485,9 @@ func _queue_save_upload(session: GameSession, _reason: String) -> void:
 	if game == null and session.romm_id != 0:
 		game = game_for_record(session.romm_id)
 	if game == null:
+		return
+	if game.source == "port":
+		DataManager.auto_upload_port_saves.call_deferred(game)
 		return
 	var emulator_id := session.emulator_id
 	if emulator_id.is_empty():

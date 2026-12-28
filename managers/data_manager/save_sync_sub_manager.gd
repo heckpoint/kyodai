@@ -43,18 +43,16 @@ func update_save_sync_record(romm_id: int, emulator_id: String, file_name: Strin
 		insert_bindings.insert(6, slot)
 
 	data_manager.database.lock()
-	if not data_manager.database.query_bool_unlocked("BEGIN IMMEDIATE TRANSACTION"):
+	if not data_manager.database.begin_write_transaction_unlocked():
 		data_manager.database.unlock()
 		return false
 	var delete_ok = data_manager.database.query_bool_unlocked(delete_query, delete_bindings)
 	var insert_ok = delete_ok and data_manager.database.query_bool_unlocked(insert_query, insert_bindings)
 	if insert_ok:
-		var commit_ok = data_manager.database.query_bool_unlocked("COMMIT")
-		if not commit_ok:
-			data_manager.database.query_bool_unlocked("ROLLBACK")
+		var commit_ok = data_manager.database.finish_write_transaction_unlocked(true)
 		data_manager.database.unlock()
 		return commit_ok
-	data_manager.database.query_bool_unlocked("ROLLBACK")
+	data_manager.database.finish_write_transaction_unlocked(false)
 	data_manager.database.unlock()
 	return false
 

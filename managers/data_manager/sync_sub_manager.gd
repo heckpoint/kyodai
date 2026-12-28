@@ -631,9 +631,12 @@ func _run_sync_threaded(enabled_platforms: Array, disabled_platforms: Array[Stri
 				platform_batch_count, fetch_time, batch_time
 			])
 
-			# Wait for parallel fetch to finish before next iteration
-			if parallel_fetch.thread != null and parallel_fetch.thread.is_alive():
+			# Join every started thread, even one that already finished. Replacing a
+			# completed Thread without joining it leaks native handles and logs the
+			# "destroyed without completion" warning on the next batch.
+			if parallel_fetch.thread != null:
 				parallel_fetch.thread.wait_to_finish()
+				parallel_fetch.thread = null
 
 			if _sync_current_synced >= _sync_current_total:
 				var current_time = Time.get_datetime_string_from_system(true)
@@ -728,6 +731,9 @@ func _complete_sync_on_main_thread(total_synced: int, games_from_cache: int, tot
 				data_manager.user_props.sync_favourites()
 			)
 	)
+
+
+## ROM hashes are persisted only as part of normal RomM sync.
 
 
 func _compute_cover_download_budget(cap_bytes: int) -> int:
@@ -1312,7 +1318,7 @@ func _delete_server_removed_games(platform_slug: String, doomed: Array) -> Dicti
 	if doomed.is_empty():
 		return {"count": 0, "cover_urls": []}
 
-	if not db.query_bool_unlocked("BEGIN TRANSACTION"):
+	if not db.begin_write_transaction_unlocked():
 		print("[SyncThread] ERROR: Failed to begin reconciliation transaction for %s" % platform_slug)
 		return {"count": 0, "cover_urls": []}
 
@@ -1371,6 +1377,7 @@ func _delete_server_removed_games(platform_slug: String, doomed: Array) -> Dicti
 		var chunk = doomed_ids.slice(i, i + chunk_size)
 		var ph = ", ".join(chunk.map(func(_id): return "?"))
 		db.query_bool_unlocked("DELETE FROM game_filter_values WHERE game_id IN (%s)" % ph, chunk)
+		db.query_bool_unlocked("DELETE FROM rom_hash_index WHERE romm_id IN (%s)" % ph, chunk)
 		db.query_bool_unlocked("DELETE FROM save_sync WHERE romm_id IN (%s)" % ph, chunk)
 		db.query_bool_unlocked("DELETE FROM collection_roms WHERE romm_id IN (%s)" % ph, chunk)
 		db.query_bool_unlocked("DELETE FROM pending_props_sync WHERE romm_id IN (%s)" % ph, chunk)
@@ -1385,7 +1392,7 @@ func _delete_server_removed_games(platform_slug: String, doomed: Array) -> Dicti
 
 	if not success:
 		print("[SyncThread] ERROR: Reconciliation delete failed for %s, rolling back" % platform_slug)
-		db.query_bool_unlocked("ROLLBACK")
+		db.finish_write_transaction_unlocked(false)
 		return {"count": 0, "cover_urls": []}
 
 	# Scrub doomed ids from surviving rows' sibling arrays - otherwise a
@@ -1455,7 +1462,7 @@ func _delete_server_removed_games(platform_slug: String, doomed: Array) -> Dicti
 		if not still_used.has(url):
 			cover_urls.append(url)
 
-	db.query_bool_unlocked("COMMIT")
+	db.finish_write_transaction_unlocked(true)
 	return {"count": doomed.size(), "cover_urls": cover_urls}
 
 
@@ -1728,7 +1735,7 @@ func _insert_games_transaction(games: Array[GameResource], existing_rows: Dictio
 	data_manager.database.lock()
 
 	# Start transaction
-	var begin_result = data_manager.database.query_bool_unlocked("BEGIN TRANSACTION")
+	var begin_result = data_manager.database.begin_write_transaction_unlocked()
 	if not begin_result:
 		print("[DatabaseManager] ERROR: Failed to begin transaction")
 		data_manager.database.unlock()
@@ -1752,20 +1759,24 @@ func _insert_games_transaction(games: Array[GameResource], existing_rows: Dictio
 			print("[DatabaseManager] ERROR: Failed to insert game '%s' (ID: %d)" % [game.title, game.romm_id])
 			# Continue trying to insert others - we'll rollback at the end
 
+	if success:
+		success = data_manager.database.replace_rom_hashes_batch_unlocked(games)
+		if not success:
+			error_count += 1
+
 	# Commit or rollback based on success
 	if success:
-		var commit_result = data_manager.database.query_bool_unlocked("COMMIT")
+		var commit_result = data_manager.database.finish_write_transaction_unlocked(true)
 		if commit_result:
 			data_manager.database.unlock()
 			return true
 		else:
 			print("[DatabaseManager] ERROR: Failed to commit transaction")
-			data_manager.database.query_bool_unlocked("ROLLBACK")
 			data_manager.database.unlock()
 			return false
 	else:
 		print("[DatabaseManager] ERROR: Transaction failed with %d errors, rolling back %d games" % [error_count, games.size()])
-		data_manager.database.query_bool_unlocked("ROLLBACK")
+		data_manager.database.finish_write_transaction_unlocked(false)
 		data_manager.database.unlock()
 		return false
 
@@ -1857,7 +1868,7 @@ func _propagate_sibling_lists(games: Array[GameResource], existing_rows: Diction
 		var parsed = JSON.parse_string(str(row.get("siblings", "[]")))
 		member_siblings[rid] = parsed if parsed is Array else []
 
-	var tx_ok = db.query_bool_unlocked("BEGIN TRANSACTION")
+	var tx_ok = db.begin_write_transaction_unlocked()
 	var dirty := {}
 	if tx_ok:
 		for game in games:
@@ -1893,9 +1904,9 @@ func _propagate_sibling_lists(games: Array[GameResource], existing_rows: Diction
 				tx_ok = false
 				break
 	if tx_ok:
-		db.query_bool_unlocked("COMMIT")
+		db.finish_write_transaction_unlocked(true)
 	else:
-		db.query_bool_unlocked("ROLLBACK")
+		db.finish_write_transaction_unlocked(false)
 	db.unlock()
 	if not dirty.is_empty() and tx_ok:
 		if DEBUG_LOG: print("[SyncThread] Propagated sibling lists to %d DB-resident group member(s)" % dirty.size())
@@ -1918,7 +1929,7 @@ func _prune_cross_group_siblings(member_group: Dictionary) -> void:
 	var rows = db.query_array_unlocked(
 		"SELECT romm_id, siblings FROM games WHERE romm_id IN (%s)" % placeholders,
 		ids)
-	var tx_ok = db.query_bool_unlocked("BEGIN TRANSACTION")
+	var tx_ok = db.begin_write_transaction_unlocked()
 	var dirty := {}
 	if tx_ok:
 		for row in rows:
@@ -1948,9 +1959,9 @@ func _prune_cross_group_siblings(member_group: Dictionary) -> void:
 				tx_ok = false
 				break
 	if tx_ok:
-		db.query_bool_unlocked("COMMIT")
+		db.finish_write_transaction_unlocked(true)
 	else:
-		db.query_bool_unlocked("ROLLBACK")
+		db.finish_write_transaction_unlocked(false)
 	db.unlock()
 	if not dirty.is_empty() and tx_ok:
 		if DEBUG_LOG: print("[SyncThread] Pruned cross-game sibling entries from %d row(s)" % dirty.size())
@@ -2293,6 +2304,11 @@ func _uf_union(parent: Dictionary, a: int, b: int) -> void:
 		parent[rb] = ra
 
 
+func _romm_hash(data: Dictionary, key: String) -> String:
+	var value = data.get(key, "")
+	return "" if value == null else str(value).to_lower()
+
+
 func _create_game_from_data(data: Dictionary, platform_slug: String) -> GameResource:
 	var game = GameResource.new()
 	game.id = str(data.get("id", ""))
@@ -2330,6 +2346,57 @@ func _create_game_from_data(data: Dictionary, platform_slug: String) -> GameReso
 	game.has_local_copy = false
 	game.last_updated = str(data.get("updated_at", ""))
 	game.description = str(data.get("summary", ""))
+
+	# ROM content hashes from RomM (sha1 of the uncompressed dump where known;
+	# RomM >= 5.2 hashes the largest archive member, older builds may carry the
+	# zip container hash). Kept for native-port dump compatibility matching.
+	game.sha1_hash = _romm_hash(data, "sha1_hash")
+	game.sha256_hash = _romm_hash(data, "sha256_hash")
+	game.crc_hash = _romm_hash(data, "crc_hash")
+	game.rom_hash_entries.clear()
+	if game.sha1_hash != "" or game.sha256_hash != "" or game.crc_hash != "":
+		game.rom_hash_entries.append({
+			"sha1": game.sha1_hash,
+			"sha256": game.sha256_hash,
+			"crc32": game.crc_hash,
+			"size": int(game.file_size),
+			"source_name": game.file_name,
+			"member_name": "",
+		})
+	var rom_files = data.get("files", [])
+	if rom_files is Array:
+		for rom_file in rom_files:
+			if not (rom_file is Dictionary):
+				continue
+			var f_sha := _romm_hash(rom_file, "sha1_hash")
+			var f_sha256 := _romm_hash(rom_file, "sha256_hash")
+			var f_crc := _romm_hash(rom_file, "crc_hash")
+			if f_sha != "" or f_sha256 != "" or f_crc != "":
+				game.rom_hash_entries.append({
+					"sha1": f_sha,
+					"sha256": f_sha256,
+					"crc32": f_crc,
+					"size": int(rom_file.get("file_size_bytes", 0)),
+					"source_name": str(rom_file.get("file_name", game.file_name)),
+					"member_name": "",
+				})
+			var members = rom_file.get("archive_members", [])
+			if members is Array:
+				for member in members:
+					if not (member is Dictionary):
+						continue
+					var m_sha := _romm_hash(member, "sha1_hash")
+					var m_sha256 := _romm_hash(member, "sha256_hash")
+					var m_crc := _romm_hash(member, "crc_hash")
+					if m_sha != "" or m_sha256 != "" or m_crc != "":
+						game.rom_hash_entries.append({
+							"sha1": m_sha,
+							"sha256": m_sha256,
+							"crc32": m_crc,
+							"size": int(member.get("size", 0)),
+							"source_name": str(rom_file.get("file_name", game.file_name)),
+							"member_name": str(member.get("file_name", "")),
+						})
 
 	var genres: Array[String] = []
 	if data.has("metadatum") and data["metadatum"] is Dictionary:
@@ -2547,8 +2614,8 @@ func _build_insert_query(game: GameResource, existing_row: Dictionary = {}) -> D
 		(id, romm_id, title, platform, platform_slug, cover_url, cover_path,
 		 cover_primary_color, cover_secondary_color, cover_tertiary_color, cover_colors_version,
 		 file_name, file_path, file_size, has_local_copy, last_updated,
-		 description, genres, rating, release_date, siblings, selected_sibling_id, is_master_entry, downloaded_sibling_ids, has_cover_art, last_played, play_seconds, title_id, save_id, save_usage, cover_group_id, cover_group_master, igdb_metadata, igdb_id, provider_ids, m3u_path, status, now_playing, backlogged, hidden, is_favorite, unwrapped, hidden_from_home, screenshots, manuals)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 description, genres, rating, release_date, siblings, selected_sibling_id, is_master_entry, downloaded_sibling_ids, has_cover_art, last_played, play_seconds, title_id, save_id, save_usage, cover_group_id, cover_group_master, igdb_metadata, igdb_id, provider_ids, m3u_path, status, now_playing, backlogged, hidden, is_favorite, unwrapped, hidden_from_home, screenshots, manuals, sha1_hash, sha256_hash, crc_hash)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	"""
 
 	var bindings = [
@@ -2596,7 +2663,10 @@ func _build_insert_query(game: GameResource, existing_row: Dictionary = {}) -> D
 		unwrapped,
 		hidden_from_home,
 		JSON.stringify(Array(game.screenshot_urls)),
-		JSON.stringify(game.manual_entries)
+		JSON.stringify(game.manual_entries),
+		game.sha1_hash,
+		game.sha256_hash,
+		game.crc_hash
 	]
 
 	return {"query": query, "bindings": bindings}

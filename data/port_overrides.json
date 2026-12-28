@@ -1,0 +1,568 @@
+{
+  "schema_version": 1,
+  "name": "Kyodai First-Party Port Overrides",
+  "description": "Hand-authored, first-party port configurations layered on top of kyodai_ports_manifest.json by repo or port id. Curated from source-code analysis and verified release archives; separated from the machine-generated manifest for clean provenance.",
+  "overrides": [
+    {
+      "id": "kyodai_mm_recomp",
+      "replaces_or_extends_port_ids": [
+        "p_zelda64recomp"
+      ],
+      "match_repo": "zelda64recomp/zelda64recomp",
+      "name": "Majora's Mask: Recompiled",
+      "kind": "recomp",
+      "kyodai_platform": "n64",
+      "source_console": "n64",
+      "igdb_id": 1030,
+      "artwork_ref_port_id": "p_zelda64recomp",
+      "notes": "Derived from N64ModernRuntime/librecomp source: stored ROM filename is <game_id>.z64 (mm.n64.us.1.0.z64) under config_path; portable.txt in CWD pins config_path to working_directory; --game <mod_game_id> ('mm') boots directly into game once stored ROM passes internal XXH3_64 verification. librecomp's internal XXH3_64 is 0xEF18B4A9E2386169 for US 1.0 big-endian 32MiB dump; matching No-Intro big-endian SHA-1 guarantees exact byte equality.",
+      "rom_rule": {
+        "normalize_n64_to_z64": true,
+        "pad_to_multiple_of_4": true,
+        "verify_uncompressed_sha1": true
+      },
+      "builds": [
+        {
+          "os": "windows",
+          "arch": "x86_64",
+          "release_tag": "v1.2.2",
+          "repo": "Zelda64Recomp/Zelda64Recomp",
+          "asset": {
+            "url": "https://github.com/Zelda64Recomp/Zelda64Recomp/releases/download/v1.2.2/Zelda64Recompiled-v1.2.2-Windows.zip",
+            "name": "Zelda64Recompiled-v1.2.2-Windows.zip",
+            "sha256": "d02b95f1cf5e4d44d6587fa6136c6db521f61aa41ba8700c05f91bea8b0a26d0",
+            "size": 28940501,
+            "arch": "x86_64",
+            "pin_source": "kyodai_first_party",
+            "release_tag": "v1.2.2",
+            "virustotal": "green_in_primary_catalog"
+          },
+          "install": {
+            "format": "archive",
+            "extract": "extract",
+            "strip_top_directory": false,
+            "payload_anchor": null,
+            "chmod_files": [],
+            "create_files": [
+              "portable.txt"
+            ]
+          },
+          "executable_candidates": [
+            "Zelda64Recompiled.exe"
+          ],
+          "exec_source": "zip_verified",
+          "working_directory": "{port_dir}",
+          "environment": {
+            "RECOMPLAUNCHER": "1"
+          },
+          "args": [
+            "--game",
+            "mm"
+          ],
+          "inner_appimage_args": [],
+          "inputs": [
+            {
+              "id": "game",
+              "role": "game",
+              "label": "The Legend of Zelda: Majora's Mask (USA, big-endian .z64) ROM",
+              "help": "North American 32 MiB Majora's Mask dump. .z64/.v64/.n64 accepted; Kyodai normalizes byte order to .z64.",
+              "optional": false,
+              "extensions": [
+                "z64",
+                "n64",
+                "v64"
+              ],
+              "match": {
+                "sha1": [
+                  "d6133ace5afaa0882cf214cf88daba39e266c078"
+                ],
+                "sha256": [],
+                "crc32": [
+                  {
+                    "value": "b428d8a7",
+                    "size": 33554432,
+                    "label": "USA"
+                  }
+                ],
+                "ids": [
+                  "NZSE"
+                ],
+                "n64_id": "NZ",
+                "iso9660": null,
+                "file": null,
+                "xdvdfs": null
+              },
+              "match_level": "sha1"
+            }
+          ],
+          "rom_delivery": [
+            {
+              "input_id": "game",
+              "via": "copy",
+              "path": "mm.n64.us.1.0.z64",
+              "base": "port_dir",
+              "as_given": false,
+              "normalize_n64_z64": true,
+              "pad_to_4": true
+            }
+          ],
+          "pre_launch_config": [],
+          "prepare": null,
+          "requires_prepare": false,
+          "opens": "game",
+          "plan_source": "kyodai_first_party_curated",
+          "profile_release_matched": true,
+          "setup_tier": "auto_hash",
+          "setup_tier_note": "ROM placed & verified automatically; skips initial ROM-picker file dialog via pre-stored ROM + --game mm. Player may still see the game's main title screen as normal."
+        },
+        {
+          "os": "linux",
+          "arch": "x86_64",
+          "release_tag": "v1.2.2",
+          "repo": "Zelda64Recomp/Zelda64Recomp",
+          "asset": {
+            "url": "https://github.com/Zelda64Recomp/Zelda64Recomp/releases/download/v1.2.2/Zelda64Recompiled-v1.2.2-Linux-X64.zip",
+            "name": "Zelda64Recompiled-v1.2.2-Linux-X64.zip",
+            "sha256": "de8b19cdb4e3ad0c10fd6d8127f7a6cc2a9eba106d89c753439178b718887c42",
+            "size": 18638525,
+            "arch": "x86_64",
+            "pin_source": "kyodai_first_party",
+            "release_tag": "v1.2.2",
+            "virustotal": "not_individually_scanned_pinned_sha256"
+          },
+          "install": {
+            "format": "zip_nested_archive",
+            "extract": "extract_nested",
+            "inner_archive": "Zelda64Recompiled.tar.gz",
+            "inner_single_top": null,
+            "strip_top_directory": false,
+            "payload_anchor": null,
+            "chmod_files": [
+              "Zelda64Recompiled"
+            ],
+            "create_files": [
+              "portable.txt"
+            ]
+          },
+          "executable_candidates": [
+            "Zelda64Recompiled"
+          ],
+          "exec_source": "inner_tar_verified",
+          "working_directory": "{port_dir}",
+          "environment": {
+            "RECOMPLAUNCHER": "1"
+          },
+          "args": [
+            "--game",
+            "mm"
+          ],
+          "inner_appimage_args": [],
+          "inputs": [
+            {
+              "id": "game",
+              "role": "game",
+              "label": "The Legend of Zelda: Majora's Mask (USA, big-endian .z64) ROM",
+              "help": "North American 32 MiB Majora's Mask dump. .z64/.v64/.n64 accepted; Kyodai normalizes byte order to .z64.",
+              "optional": false,
+              "extensions": [
+                "z64",
+                "n64",
+                "v64"
+              ],
+              "match": {
+                "sha1": [
+                  "d6133ace5afaa0882cf214cf88daba39e266c078"
+                ],
+                "sha256": [],
+                "crc32": [
+                  {
+                    "value": "b428d8a7",
+                    "size": 33554432,
+                    "label": "USA"
+                  }
+                ],
+                "ids": [
+                  "NZSE"
+                ],
+                "n64_id": "NZ",
+                "iso9660": null,
+                "file": null,
+                "xdvdfs": null
+              },
+              "match_level": "sha1"
+            }
+          ],
+          "rom_delivery": [
+            {
+              "input_id": "game",
+              "via": "copy",
+              "path": "mm.n64.us.1.0.z64",
+              "base": "port_dir",
+              "as_given": false,
+              "normalize_n64_z64": true,
+              "pad_to_4": true
+            }
+          ],
+          "pre_launch_config": [],
+          "prepare": null,
+          "requires_prepare": false,
+          "opens": "game",
+          "plan_source": "kyodai_first_party_curated",
+          "profile_release_matched": true,
+          "setup_tier": "auto_hash",
+          "setup_tier_note": "ROM placed & verified automatically via portable mode; skips initial ROM-picker file dialog."
+        }
+      ],
+      "android_handoff_note": "Official desktop repo does not ship an official Android APK. Community Android builds of Majora's Mask on different repos are listed separately in the main manifest (grouped via igdb:1030) and never mixed into this card."
+    },
+    {
+      "id": "kyodai_oot3d_sariaui",
+      "replaces_or_extends_port_ids": [
+        "p_oot3d_sariaui"
+      ],
+      "match_repo": "tgacquin/oot3d-sariaui",
+      "name": "SariaUI",
+      "kind": "port",
+      "kyodai_platform": "3ds",
+      "source_console": "3ds",
+      "igdb_id": 1039,
+      "notes": "Verified against upstream src/oot3d/game_folder.h and resources/mm3d/supported-rom.json: the final positional argument is accepted as the game path, and the current supported main partition is decrypted USA Rev 1. This replaces the generated empty-input guided plan.",
+      "builds": [
+        {
+          "os": "linux",
+          "arch": "x86_64",
+          "release_tag": "v1.1.0",
+          "repo": "tgacquin/oot3d-sariaui",
+          "inner_appimage_args": [
+            "--appimage-extract-and-run"
+          ],
+          "asset": {
+            "url": "https://github.com/tgacquin/oot3d-sariaui/releases/download/v1.1.0/SariaUI-1.1.0-linux-x86_64.tar.gz",
+            "name": "SariaUI-1.1.0-linux-x86_64.tar.gz",
+            "sha256": "d62a9d88e96ec19e80098553b103cac12905b34162384527c0b7598af38f8660",
+            "size": null,
+            "arch": "x86_64",
+            "pin_source": "primary_catalog_verified",
+            "release_tag": "v1.1.0",
+            "virustotal": "green"
+          },
+          "install": {
+            "format": "archive",
+            "extract": "extract",
+            "strip_top_directory": true,
+            "payload_anchor": "SariaUI.AppImage",
+            "chmod_files": [
+              "SariaUI.AppImage"
+            ]
+          },
+          "executable_candidates": [
+            "SariaUI.AppImage"
+          ],
+          "exec_source": "elf_verified_tar",
+          "working_directory": "{exe_dir}",
+          "environment": {},
+          "args": [],
+          "inputs": [
+            {
+              "id": "game",
+              "role": "game",
+              "label": "Decrypted Ocarina of Time 3D (USA Rev 1) .cci or .3ds",
+              "help": "SariaUI currently verifies the USA Rev 1 main partition. The matched file is passed directly as its positional game argument; nothing is copied or converted.",
+              "optional": false,
+              "file_ok": true,
+              "folder_ok": false,
+              "extensions": [
+                "3ds",
+                "cci"
+              ],
+              "match": {
+                "sha1": [],
+                "sha256": [],
+                "crc32": [],
+                "ids": [],
+                "n64_id": null,
+                "iso9660": null,
+                "file": null,
+                "xdvdfs": null
+              },
+              "match_level": "extension"
+            }
+          ],
+          "rom_delivery": [
+            {
+              "input_id": "game",
+              "via": "positional"
+            }
+          ],
+          "pre_launch_config": [],
+          "prepare": null,
+          "requires_prepare": false,
+          "opens": "game",
+          "plan_source": "kyodai_first_party_curated",
+          "profile_release_matched": true,
+          "setup_tier": "auto_confirm",
+          "asset_pattern": "^SariaUI\\-.*\\-linux\\-x86_64\\.tar\\.gz$",
+          "asset_glob": "SariaUI-*-linux-x86_64.tar.gz",
+          "setup_tier_note": "Passes the matched decrypted USA Rev 1 ROM directly to SariaUI. Extension matching requires one confirmation; no ROM copy or conversion is performed."
+        },
+        {
+          "os": "windows",
+          "arch": "x86_64",
+          "release_tag": "v1.1.0",
+          "repo": "tgacquin/oot3d-sariaui",
+          "inner_appimage_args": [],
+          "asset": {
+            "url": "https://github.com/tgacquin/oot3d-sariaui/releases/download/v1.1.0/SariaUI-1.1.0-windows-x64.zip",
+            "name": "SariaUI-1.1.0-windows-x64.zip",
+            "sha256": "767a6bbddf4a559f63a5beda3afa0dea0b617ab58b7c0fc9ec3ef4286d655d9f",
+            "size": null,
+            "arch": "x86_64",
+            "pin_source": "primary_catalog_verified",
+            "release_tag": "v1.1.0",
+            "virustotal": "reviewed_false_positive"
+          },
+          "install": {
+            "format": "archive",
+            "extract": "extract",
+            "strip_top_directory": true,
+            "payload_anchor": "SariaUI.exe",
+            "chmod_files": []
+          },
+          "executable_candidates": [
+            "SariaUI.exe",
+            "oot3d-seed.exe"
+          ],
+          "exec_source": "zip_verified",
+          "working_directory": "{exe_dir}",
+          "environment": {},
+          "args": [],
+          "inputs": [
+            {
+              "id": "game",
+              "role": "game",
+              "label": "Decrypted Ocarina of Time 3D (USA Rev 1) .cci or .3ds",
+              "help": "SariaUI currently verifies the USA Rev 1 main partition. The matched file is passed directly as its positional game argument; nothing is copied or converted.",
+              "optional": false,
+              "file_ok": true,
+              "folder_ok": false,
+              "extensions": [
+                "3ds",
+                "cci"
+              ],
+              "match": {
+                "sha1": [],
+                "sha256": [],
+                "crc32": [],
+                "ids": [],
+                "n64_id": null,
+                "iso9660": null,
+                "file": null,
+                "xdvdfs": null
+              },
+              "match_level": "extension"
+            }
+          ],
+          "rom_delivery": [
+            {
+              "input_id": "game",
+              "via": "positional"
+            }
+          ],
+          "pre_launch_config": [],
+          "prepare": null,
+          "requires_prepare": false,
+          "opens": "game",
+          "plan_source": "kyodai_first_party_curated",
+          "profile_release_matched": true,
+          "setup_tier": "auto_confirm",
+          "archive_single_top_dir": "SariaUI/",
+          "asset_pattern": "^SariaUI\\-.*\\-windows\\-x64\\.zip$",
+          "asset_glob": "SariaUI-*-windows-x64.zip",
+          "setup_tier_note": "Passes the matched decrypted USA Rev 1 ROM directly to SariaUI. Extension matching requires one confirmation; no ROM copy or conversion is performed."
+        }
+      ]
+    },
+    {
+      "id": "kyodai_mikupan_iso",
+      "replaces_or_extends_port_ids": [
+        "p_mikupan"
+      ],
+      "match_repo": "Mikompilation/MikuPan",
+      "name": "MikuPan",
+      "kind": "port",
+      "kyodai_platform": "ps2",
+      "source_console": "ps2",
+      "igdb_id": 5106,
+      "notes": "Verified against upstream README and src/mikupan/mikupan_config_ini.cpp: SDL_GetPrefPath(Mikompilation, MikuPan) locates mikupan.ini and [paths] iso_path selects a disc image read in place. XDG_DATA_HOME/APPDATA keep that configuration inside the port install. The generated catalog setup plan incorrectly required two ISO inputs and copied them to IMG_HD.BIN/IMG_BD.BIN.",
+      "builds": [
+        {
+          "os": "linux",
+          "arch": "x86_64",
+          "release_tag": "v1.1.0",
+          "repo": "Mikompilation/MikuPan",
+          "inner_appimage_args": [],
+          "asset": {
+            "url": "https://github.com/Mikompilation/MikuPan/releases/download/v1.1.0/MikuPan_unified_linux_v1.1.0.zip",
+            "name": "MikuPan_unified_linux_v1.1.0.zip",
+            "sha256": "a9c0cc1f434314553e0b2ff8232c943de7a9e3533dcde2a3bab1d68b0c4e602c",
+            "size": null,
+            "arch": "x86_64",
+            "pin_source": "primary_catalog_verified",
+            "release_tag": "v1.1.0",
+            "virustotal": "green"
+          },
+          "install": {
+            "format": "archive",
+            "extract": "extract",
+            "strip_top_directory": true,
+            "payload_anchor": "MikuPan",
+            "chmod_files": [
+              "MikuPan"
+            ]
+          },
+          "executable_candidates": [
+            "MikuPan"
+          ],
+          "exec_source": "elf_verified_zip",
+          "working_directory": "{exe_dir}",
+          "environment": {
+            "XDG_DATA_HOME": "{port_localdata}/xdg"
+          },
+          "args": [],
+          "inputs": [
+            {
+              "id": "game",
+              "role": "game",
+              "label": "Fatal Frame / Project Zero disc image (.iso; NTSC-U or PAL)",
+              "help": "MikuPan reads the ISO in place. Japanese Zero is not valid primary game data. Extracted IMG_HD.BIN/IMG_BD.BIN and MOVIE folders can instead be selected in MikuPan's native settings.",
+              "optional": false,
+              "file_ok": true,
+              "folder_ok": false,
+              "extensions": [
+                "iso"
+              ],
+              "match": {
+                "sha1": [],
+                "sha256": [],
+                "crc32": [],
+                "ids": [],
+                "n64_id": null,
+                "iso9660": null,
+                "file": null,
+                "xdvdfs": null
+              },
+              "match_level": "extension"
+            }
+          ],
+          "rom_delivery": [
+            {
+              "input_id": "game",
+              "via": "config",
+              "game_path": "paths.iso_path",
+              "config_id": "mikupan_iso",
+              "format": "ini",
+              "files": [
+                {
+                  "path": "{port_localdata}/xdg/Mikompilation/MikuPan/mikupan.ini"
+                }
+              ]
+            }
+          ],
+          "pre_launch_config": [],
+          "prepare": null,
+          "requires_prepare": false,
+          "opens": "game",
+          "plan_source": "kyodai_first_party_curated",
+          "profile_release_matched": true,
+          "setup_tier": "auto_confirm",
+          "archive_single_top_dir": "MikuPan/",
+          "asset_pattern": "^MikuPan_unified_linux_.*\\.zip$",
+          "asset_glob": "MikuPan_unified_linux_*.zip",
+          "setup_tier_note": "Writes paths.iso_path into an isolated mikupan.ini and reads the ISO in place. Never renames one ISO into IMG_HD.BIN and IMG_BD.BIN. Extracted-folder setup remains available in MikuPan's native picker."
+        },
+        {
+          "os": "windows",
+          "arch": "x86_64",
+          "release_tag": "v1.1.0",
+          "repo": "Mikompilation/MikuPan",
+          "inner_appimage_args": [],
+          "asset": {
+            "url": "https://github.com/Mikompilation/MikuPan/releases/download/v1.1.0/MikuPan_unified_windows_v1.1.0.zip",
+            "name": "MikuPan_unified_windows_v1.1.0.zip",
+            "sha256": "39debe1ce776b96b2f8e81d768367382e0ed45ee323619720a868ed8fdbd6538",
+            "size": null,
+            "arch": "x86_64",
+            "pin_source": "primary_catalog_verified",
+            "release_tag": "v1.1.0",
+            "virustotal": "green"
+          },
+          "install": {
+            "format": "archive",
+            "extract": "extract",
+            "strip_top_directory": true,
+            "payload_anchor": "MikuPan.exe",
+            "chmod_files": []
+          },
+          "executable_candidates": [
+            "MikuPan.exe"
+          ],
+          "exec_source": "zip_verified",
+          "working_directory": "{exe_dir}",
+          "environment": {
+            "APPDATA": "{port_localdata}/appdata"
+          },
+          "args": [],
+          "inputs": [
+            {
+              "id": "game",
+              "role": "game",
+              "label": "Fatal Frame / Project Zero disc image (.iso; NTSC-U or PAL)",
+              "help": "MikuPan reads the ISO in place. Japanese Zero is not valid primary game data. Extracted IMG_HD.BIN/IMG_BD.BIN and MOVIE folders can instead be selected in MikuPan's native settings.",
+              "optional": false,
+              "file_ok": true,
+              "folder_ok": false,
+              "extensions": [
+                "iso"
+              ],
+              "match": {
+                "sha1": [],
+                "sha256": [],
+                "crc32": [],
+                "ids": [],
+                "n64_id": null,
+                "iso9660": null,
+                "file": null,
+                "xdvdfs": null
+              },
+              "match_level": "extension"
+            }
+          ],
+          "rom_delivery": [
+            {
+              "input_id": "game",
+              "via": "config",
+              "game_path": "paths.iso_path",
+              "config_id": "mikupan_iso",
+              "format": "ini",
+              "files": [
+                {
+                  "path": "{port_localdata}/appdata/Mikompilation/MikuPan/mikupan.ini"
+                }
+              ]
+            }
+          ],
+          "pre_launch_config": [],
+          "prepare": null,
+          "requires_prepare": false,
+          "opens": "game",
+          "plan_source": "kyodai_first_party_curated",
+          "profile_release_matched": true,
+          "setup_tier": "auto_confirm",
+          "asset_pattern": "^MikuPan_unified_windows_.*\\.zip$",
+          "asset_glob": "MikuPan_unified_windows_*.zip",
+          "setup_tier_note": "Writes paths.iso_path into an isolated mikupan.ini and reads the ISO in place. Never renames one ISO into IMG_HD.BIN and IMG_BD.BIN. Extracted-folder setup remains available in MikuPan's native picker."
+        }
+      ]
+    }
+  ]
+}

@@ -3,6 +3,13 @@ extends View
 
 const DEBUG_LOG: bool = false
 
+## Unified library-grid asset. Library, collection/favorites/platform pins and
+## the experimental Ports page all share this script/scene. `library_mode`
+## controls the data provider and which toolbar chrome is active.
+@export var library_mode: String = "library"
+@export var uses_platform_indicator: bool = true
+@export var uses_az_carousel: bool = true
+
 # games_grid is declared in base View class; initialize here
 # The platform indicator lives in the top control bar (toolbar-owned); resolved
 # in _ready() via UIManager.toolbar.get_platform_indicator().
@@ -22,6 +29,7 @@ var _current_platform_slug: String = ""  # Empty = All Games
 
 # Search state
 var _search_overlay: SearchOverlay = null
+var _filter_sheet: LibraryFilterSheet = null
 var _search_query: String = ""
 var _is_search_active: bool = false
 var _pre_search_platform_index: int = -1  # Remember platform before search
@@ -46,6 +54,8 @@ var _az_jump_letter: String = ""
 var _az_jump_until_ms: int = 0
 
 func _exit_tree() -> void:
+	_disconnect_filter_sheet_signals()
+	_disconnect_platform_indicator_signals()
 	# Disconnect from autoload signals so the view can be freed when the tree tears down.
 	if DataManager:
 		if DataManager.database_ready.is_connected(_on_database_ready):
@@ -69,7 +79,6 @@ func _exit_tree() -> void:
 		_search_overlay = null
 
 func _enter_tree() -> void:
-	_setup_search_overlay()
 	_connect_signals()
 
 func _connect_signals() -> void:
@@ -95,7 +104,9 @@ func _connect_signals() -> void:
 		UIManager.modal_item_selected.connect(_on_modal_item_selected)
 
 func _ready():
-	view_name = "Library"
+	if view_name == "":
+		view_name = "Library"
+	_setup_search_overlay()
 	
 	# Initialize grid reference (declared in base View class)
 	games_grid = $MarginContainer/VBoxContainer/VirtualScrollGridContainer as VirtualScrollGridContainer
@@ -105,9 +116,9 @@ func _ready():
 		push_error("[LibraryView] games_grid is null! Cannot initialize.")
 		return
 
-	# Library is the only view with an A–Z carousel. Reserve its edge even while
-	# the letter map is loading so asynchronous results never resize the cards.
-	games_grid.reserve_letter_carousel_space = true
+	# Library and Ports share the A–Z carousel; Collections/Favorites/Platform
+	# pins opt out via uses_az_carousel = false.
+	games_grid.reserve_letter_carousel_space = uses_az_carousel
 	
 	var card_scene = load("res://components/cards/game_card.tscn") as PackedScene
 	var initial_zoom: float = 0.25
@@ -136,13 +147,9 @@ func _ready():
 	_load_platforms_list()
 	print("[LibraryView] _load_platforms_list elapsed_us=", Time.get_ticks_usec() - phase_start_us)
 
-	# Connect platform indicator signals
-	if platform_indicator:
-		platform_indicator.platform_selected.connect(_on_platform_selected)
-		platform_indicator.cycle_prev_clicked.connect(_on_cycle_prev_clicked)
-		platform_indicator.cycle_next_clicked.connect(_on_cycle_next_clicked)
-		platform_indicator.search_clicked.connect(_on_search_button_clicked)
-		platform_indicator.filter_clicked.connect(_on_filter_button_clicked)
+	# Connect platform indicator signals only for modes that own this chrome.
+	if uses_platform_indicator and platform_indicator:
+		_connect_platform_indicator_signals()
 
 	# A-Z letter carousel overlaying the grid's right edge
 	_setup_az_carousel()
@@ -155,6 +162,8 @@ func _ready():
 
 func _setup_search_overlay():
 	"""Create and setup the search overlay. Idempotent so it survives reparenting."""
+	if not uses_platform_indicator:
+		return
 	if _search_overlay and is_instance_valid(_search_overlay):
 		return
 	_search_overlay = SearchOverlay.new()
@@ -167,6 +176,8 @@ func _setup_az_carousel() -> void:
 
 	The grid does not arrange its direct children (only _flow_container's),
 	so the carousel overlays the grid's right edge without affecting layout."""
+	if not uses_az_carousel:
+		return
 	_az_carousel = AZLetterCarousel.new()
 	_az_carousel.name = "AZLetterCarousel"
 	_az_carousel.visible = false  # Shown once the letter map loads.
@@ -200,12 +211,9 @@ func _load_letter_index() -> void:
 	"""Query first-character run lengths and derive the letter -> index map."""
 	if not _az_carousel:
 		return
-	var platform_slug := _current_platform_slug
-	var filters := _active_filters.duplicate(true)
-	var search_query := _search_query if _is_search_active else ""
 	SystemManager.memory.queue_db_task(
 		func():
-			return DataManager.get_title_letter_runs(platform_slug, filters, search_query),
+			return _query_letter_runs(),
 		func(runs):
 			# null when the queue dropped the task (overflow).
 			if runs == null or not is_instance_valid(_az_carousel):
@@ -276,9 +284,19 @@ func _flash_az_letter(letter: String) -> void:
 
 func _on_filter_button_clicked() -> void:
 	"""Handle filter button click — open the library filter side sheet."""
-	var sheet := LibraryFilterSheet.show_sheet(_active_filters)
-	if not sheet.filters_changed.is_connected(_on_filters_changed):
-		sheet.filters_changed.connect(_on_filters_changed)
+	_disconnect_filter_sheet_signals()
+	_filter_sheet = LibraryFilterSheet.show_sheet(_active_filters, _get_filter_options_override())
+	if not _filter_sheet.filters_changed.is_connected(_on_filters_changed):
+		_filter_sheet.filters_changed.connect(_on_filters_changed)
+
+
+func _disconnect_filter_sheet_signals() -> void:
+	if _filter_sheet and is_instance_valid(_filter_sheet):
+		if _filter_sheet.filters_changed.is_connected(_on_filters_changed):
+			_filter_sheet.filters_changed.disconnect(_on_filters_changed)
+		if _filter_sheet.visible:
+			_filter_sheet.dismiss()
+	_filter_sheet = null
 
 ## External entry point (e.g. a studio chip in the details sheet): replace all
 ## active filters with a single company include and reload the grid.
@@ -349,6 +367,8 @@ func try_clear_filters() -> bool:
 
 func _on_filters_changed(filters: Dictionary) -> void:
 	"""Handle live filter chip changes from the filter sheet."""
+	if not UIManager.is_current_view(view_name):
+		return
 	_active_filters = filters
 	if platform_indicator:
 		platform_indicator.set_filter_active(not filters.is_empty())
@@ -454,7 +474,7 @@ func _load_total_count_with_search(on_complete: Callable = Callable()):
 
 	SystemManager.memory.queue_db_task(
 		func():
-			var count = DataManager.get_search_results_count(_search_query, _active_filters)
+			var count = _query_count()
 			return count,
 		func(count):
 			# null when the queue dropped the task (overflow).
@@ -483,10 +503,19 @@ func _load_total_count_with_search(on_complete: Callable = Callable()):
 
 func _load_platforms_list() -> void:
 	"""Load platforms and initialize platform indicator."""
-	_platforms = DataManager.get_platforms_with_games()
+	_platforms = _query_platforms()
+	if _current_platform_slug != "":
+		var resolved_index := -1
+		for i in range(_platforms.size()):
+			if str(_platforms[i].get("slug", "")) == _current_platform_slug:
+				resolved_index = i
+				break
+		_current_platform_index = resolved_index
+		if resolved_index < 0:
+			_current_platform_slug = ""
 	
 	# Initialize platform indicator with "All" selected
-	if platform_indicator:
+	if uses_platform_indicator and platform_indicator:
 		platform_indicator.update_display(_platforms, _current_platform_index)
 
 func _input(event: InputEvent) -> void:
@@ -641,7 +670,7 @@ func _load_total_count_with_platform(preserve_cache: bool = false) -> void:
 	
 	SystemManager.memory.queue_db_task(
 		func():
-			var count = DataManager.get_total_games_count(_current_platform_slug, _active_filters)
+			var count = _query_count()
 			return count,
 		func(count):
 			# null when the queue dropped the task (overflow).
@@ -712,7 +741,7 @@ func _load_total_count(preserve_cache: bool = false, on_complete: Callable = Cal
 	# Query total count asynchronously
 	SystemManager.memory.queue_db_task(
 		func():
-			var count = DataManager.get_total_games_count(_current_platform_slug, _active_filters)
+			var count = _query_count()
 			return count,
 		func(count):
 			# null when the queue dropped the task (overflow).
@@ -741,7 +770,7 @@ func _on_items_requested(offset: int, limit: int, is_preload: bool = false):
 					var stale: Array[GameResource] = []
 					return stale
 				var db_start_us := Time.get_ticks_usec()
-				var games = DataManager.search_games_paginated(_search_query, offset, limit, _active_filters)
+				var games = _query_items(offset, limit)
 				if DEBUG_LOG: print("[LibraryView] DB task (search): offset=", offset, " limit=", limit, " db_elapsed_us=", Time.get_ticks_usec() - db_start_us, " total_request_us=", Time.get_ticks_usec() - request_start_us)
 				return games,
 			func(games):
@@ -765,7 +794,7 @@ func _on_items_requested(offset: int, limit: int, is_preload: bool = false):
 					var stale: Array[GameResource] = []
 					return stale
 				var db_start_us := Time.get_ticks_usec()
-				var games = DataManager.get_games_paginated(offset, limit, "title", true, _current_platform_slug, _active_filters)
+				var games = _query_items(offset, limit)
 				if DEBUG_LOG: print("[LibraryView] DB task: offset=", offset, " limit=", limit, " platform=", _current_platform_slug, " db_elapsed_us=", Time.get_ticks_usec() - db_start_us, " total_request_us=", Time.get_ticks_usec() - request_start_us)
 				return games,
 			func(games):
@@ -895,6 +924,7 @@ func _deferred_reload_after_sync():
 
 func on_view_show():
 	super.on_view_show()
+	_connect_platform_indicator_signals()
 	_az_prev_engaged = false
 	_az_next_engaged = false
 	# Catch up if sync_completed fired while this view was disconnected.
@@ -909,6 +939,8 @@ func on_view_show():
 		games_grid._request_missing_data()
 
 func on_view_hide():
+	_disconnect_filter_sheet_signals()
+	_disconnect_platform_indicator_signals()
 	view_hidden.emit()
 	# A release during another view/search can't clear these here (the
 	# is_current_view guard returns early), so reset on the way out.
@@ -1007,3 +1039,72 @@ func _on_modal_item_selected(item_id: String, context: Dictionary):
 
 						UIManager.show_confirm("File Not Found", "Game files for " + game.title + " were not found on disk. Remove from library anyway?", on_confirm, on_cancel, Callable(), {"cancel_text": "Cancel", "accept_text": "Remove"})
 				)
+
+
+# ============================================================================
+# Data-provider seam (Library, Collections, and Ports)
+# ============================================================================
+# These are deliberately tiny: the unified LibraryView owns grid lifecycle,
+# search, filters, A–Z navigation and modal actions, while each view mode only
+# supplies platform/count/item/letter-run data in the same shape.
+
+func _query_platforms() -> Array[Dictionary]:
+	return DataManager.get_platforms_with_games()
+
+
+func _query_count() -> int:
+	if _is_search_active:
+		return DataManager.get_search_results_count(_search_query, _active_filters)
+	return DataManager.get_total_games_count(_current_platform_slug, _active_filters)
+
+
+func _query_items(offset: int, limit: int) -> Array[GameResource]:
+	if _is_search_active:
+		return DataManager.search_games_paginated(_search_query, offset, limit, _active_filters)
+	return DataManager.get_games_paginated(offset, limit, "title", true, _current_platform_slug, _active_filters)
+
+
+func _query_letter_runs() -> Array[Dictionary]:
+	var search_query := _search_query if _is_search_active else ""
+	return DataManager.get_title_letter_runs(_current_platform_slug, _active_filters, search_query)
+
+
+func _get_filter_options_override() -> Dictionary:
+	# Default (Library and Collections): filter sheet reads DataManager's global
+	# filter options. Ports overrides this with values from the matching ROMs.
+	return {}
+
+
+func _connect_platform_indicator_signals() -> void:
+	if not uses_platform_indicator or platform_indicator == null:
+		return
+	if not platform_indicator.platform_selected.is_connected(_on_platform_selected):
+		platform_indicator.platform_selected.connect(_on_platform_selected)
+	if not platform_indicator.cycle_prev_clicked.is_connected(_on_cycle_prev_clicked):
+		platform_indicator.cycle_prev_clicked.connect(_on_cycle_prev_clicked)
+	if not platform_indicator.cycle_next_clicked.is_connected(_on_cycle_next_clicked):
+		platform_indicator.cycle_next_clicked.connect(_on_cycle_next_clicked)
+	if not platform_indicator.search_clicked.is_connected(_on_search_button_clicked):
+		platform_indicator.search_clicked.connect(_on_search_button_clicked)
+	if not platform_indicator.filter_clicked.is_connected(_on_filter_button_clicked):
+		platform_indicator.filter_clicked.connect(_on_filter_button_clicked)
+	platform_indicator.update_display(_platforms, _current_platform_index)
+	platform_indicator.set_filter_active(not _active_filters.is_empty())
+	if _is_search_active:
+		platform_indicator.show_search_mode(_search_query)
+		platform_indicator.set_search_active(true)
+
+
+func _disconnect_platform_indicator_signals() -> void:
+	if platform_indicator == null:
+		return
+	if platform_indicator.platform_selected.is_connected(_on_platform_selected):
+		platform_indicator.platform_selected.disconnect(_on_platform_selected)
+	if platform_indicator.cycle_prev_clicked.is_connected(_on_cycle_prev_clicked):
+		platform_indicator.cycle_prev_clicked.disconnect(_on_cycle_prev_clicked)
+	if platform_indicator.cycle_next_clicked.is_connected(_on_cycle_next_clicked):
+		platform_indicator.cycle_next_clicked.disconnect(_on_cycle_next_clicked)
+	if platform_indicator.search_clicked.is_connected(_on_search_button_clicked):
+		platform_indicator.search_clicked.disconnect(_on_search_button_clicked)
+	if platform_indicator.filter_clicked.is_connected(_on_filter_button_clicked):
+		platform_indicator.filter_clicked.disconnect(_on_filter_button_clicked)

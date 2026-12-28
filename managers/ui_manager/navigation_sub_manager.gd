@@ -246,7 +246,7 @@ func _refresh_current_view_grid() -> void:
 	grid.recalculate_layout_with_size(available_size)
 
 	# Mark the other grid-bearing views for rebuild so they recalculate when shown.
-	for view_name in ["Home", "Library"]:
+	for view_name in ["Home", "Library", "Ports"]:
 		if view_name == current_view.view_name:
 			continue
 		ui_manager.view.mark_view_for_rebuild(view_name, "Navigation layout changed")
@@ -405,7 +405,7 @@ func _get_pinned_shortcuts() -> Array[Dictionary]:
 	for item in setting.value:
 		if item is Dictionary:
 			var type = item.get("type", "")
-			if type == current_type or type == "collection" or type == "favorites" or type == "platform":
+			if type == current_type or type == "collection" or type == "favorites" or type == "platform" or type == "ports":
 				result.append(item)
 	return result
 
@@ -418,7 +418,7 @@ func _get_nav_destinations() -> Array[Dictionary]:
 	return result
 
 func _is_pinned_destination(dest: Dictionary) -> bool:
-	return dest.get("type") in ["app", "program", "collection", "favorites", "platform"]
+	return dest.get("type") in ["app", "program", "collection", "favorites", "platform", "ports"]
 
 func _on_nav_node_ready() -> void:
 	"""Apply deferred nav node config now that _ready() has created internal UI."""
@@ -460,6 +460,8 @@ func get_transition_icon_for_view(view_name: String) -> String:
 		return "heart"
 	if view_name.begins_with("Platform_"):
 		return "gamepad-variant"
+	if view_name == "Ports":
+		return "application"
 	return ""
 
 func _on_nav_destination_selected(index: int, _reselected: bool) -> void:
@@ -486,7 +488,7 @@ func _on_nav_destination_selected(index: int, _reselected: bool) -> void:
 	if index >= static_count and index < static_count + pin_count:
 		# Pinned shortcut selected; keep static selection highlighted.
 		_set_nav_selected_index_no_signal(_last_nav_index)
-		if dest.get("type") == "collection" or dest.get("type") == "favorites" or dest.get("type") == "platform":
+		if dest.get("type") == "collection" or dest.get("type") == "favorites" or dest.get("type") == "platform" or dest.get("type") == "ports":
 			_focus_tapped_destination(index)
 			ui_manager.switch_to_tab(dest.view)
 		else:
@@ -528,6 +530,8 @@ func _show_add_menu(anchor: Control) -> void:
 	_add_menu.add_item("Collection", _on_add_collection_selected, "star")
 	if not _has_favorites_pin():
 		_add_menu.add_item("Favorites", _on_add_favorites_selected, "heart")
+	if not _has_ports_pin():
+		_add_menu.add_item("Ports", _on_add_ports_selected, "application")
 	_add_menu.add_item("Platform", _on_add_platform_selected, "gamepad-variant")
 	_add_menu.popup(anchor)
 
@@ -555,6 +559,38 @@ func _has_favorites_pin() -> bool:
 		if item is Dictionary and item.get("type", "") == "favorites":
 			return true
 	return false
+
+func _has_ports_pin() -> bool:
+	if not DataManager:
+		return false
+	var setting = DataManager.get_setting("nav_pinned_shortcuts")
+	if not setting or not (setting.value is Array):
+		return false
+	for item in setting.value:
+		if item is Dictionary and item.get("type", "") == "ports":
+			return true
+	return false
+
+
+func _on_add_ports_selected() -> void:
+	"""Pin the experimental native-ports catalog to the navigation bar."""
+	if _has_ports_pin():
+		return
+
+	if ui_manager and ui_manager.view:
+		ui_manager.view._add_ports_tab()
+
+	var pin := {
+		"id": "ports",
+		"type": "ports",
+		"label": "Ports",
+		"icon": "application",
+		"view": "Ports",
+		"data": {}
+	}
+	_add_pinned_shortcut(pin)
+	ui_manager.switch_to_tab(pin.view)
+
 
 func _on_add_favorites_selected() -> void:
 	"""Pin the RomM favorites collection to the navigation bar."""
@@ -753,6 +789,9 @@ func _on_remove_pin_selected(dest: Dictionary) -> void:
 		var platform_slug: String = dest.get("data", {}).get("platform_slug", "")
 		if not platform_slug.is_empty() and ui_manager and ui_manager.view:
 			ui_manager.view._remove_platform_tab(platform_slug)
+	elif dest.get("type") == "ports":
+		if ui_manager and ui_manager.view:
+			ui_manager.view._remove_ports_tab()
 	
 	_rebuild_nav_and_layout()
 

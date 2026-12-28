@@ -59,7 +59,7 @@ func sync_collections(callback: Callable = Callable()) -> void:
 			# Fetch pending rows before taking the mutex: their reader locks too.
 			var pending_props: Array[Dictionary] = data_manager.database.get_pending_props_sync()
 			data_manager.database.lock()
-			var success: bool = data_manager.database.query_bool_unlocked("BEGIN IMMEDIATE TRANSACTION")
+			var success: bool = data_manager.database.begin_write_transaction_unlocked()
 			if not success:
 				data_manager.database.unlock()
 				return false
@@ -75,9 +75,9 @@ func sync_collections(callback: Callable = Callable()) -> void:
 					if not data_manager.database.add_collection_roms_unlocked(int(kind.split(":")[1]), [entry["romm_id"]]):
 						success = false
 			if success:
-				success = data_manager.database.query_bool_unlocked("COMMIT")
-			if not success:
-				data_manager.database.query_bool_unlocked("ROLLBACK")
+				success = data_manager.database.finish_write_transaction_unlocked(true)
+			else:
+				data_manager.database.finish_write_transaction_unlocked(false)
 			data_manager.database.unlock()
 			return success
 

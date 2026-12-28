@@ -4,6 +4,7 @@ const FSM := preload("res://managers/system_manager/filesystem_sub_manager.gd")
 const GameExtraction = preload("res://utils/filesystem/game_extraction.gd")
 const OperationLifecycle = preload("res://utils/filesystem/operation_lifecycle.gd")
 const ManualHelper = preload("res://utils/manuals/manual_helper.gd")
+const PortSaveManager = preload("res://managers/data_manager/port_save_sub_manager.gd")
 
 # DataManager - Public facade for data persistence and caching.
 # Delegates all work to child managers in the data_manager.tscn scene.
@@ -63,6 +64,7 @@ var _pending_game_deletions: Dictionary = {}  # romm_id -> true until FS + DB fi
 @onready var user_props: UserPropsSubManager = $UserPropsSubManager
 var settings: SettingsSubManager
 var game_save: GameSaveSubManager
+var port_saves: PortSaveSubManager
 
 ## Bumped on every successful sync_completed. sync_completed is one-shot, so
 ## views that were disconnected when it fired (DS-mode reparenting, tab
@@ -72,6 +74,9 @@ var library_generation: int = 0
 func _enter_tree() -> void:
 	settings = $SettingsSubManager
 	game_save = $GameSaveSubManager
+	port_saves = PortSaveManager.new()
+	port_saves.name = "PortSaveSubManager"
+	add_child(port_saves)
 
 func _ready():
 	_ensure_memory_manager()
@@ -790,6 +795,27 @@ func auto_download_saves_for_game(game: GameResource, emulator_id: String, on_co
 
 func sync_saves_for_game(game: GameResource, emulator_id: String, callback: Callable = Callable()):
 	game_save.sync_saves_for_game(game, emulator_id, callback)
+
+
+func sync_port_saves(game: GameResource, callback: Callable = Callable()):
+	port_saves.sync_port_saves(game, callback)
+
+
+func auto_upload_port_saves(game: GameResource) -> void:
+	port_saves.auto_upload_port_saves(game)
+
+
+func auto_download_port_saves(game: GameResource, on_complete: Callable = Callable()) -> void:
+	port_saves.auto_download_port_saves(game, on_complete)
+
+
+func has_port_save_layout(game: GameResource) -> bool:
+	return port_saves.has_save_layout(game)
+
+
+func get_port_save_status_text(game: GameResource) -> String:
+	return port_saves.get_save_sync_status_text(game)
+
 
 func resolve_default_save_directory(emulator_id: String, platform_slug: String = "", core_id: String = "") -> String:
 	return game_save.resolve_default_save_directory(emulator_id, platform_slug, core_id)

@@ -1,5 +1,5 @@
 class_name CollectionView
-extends View
+extends LibraryView
 
 @onready var title_label: M3Label = $MarginContainer/VBoxContainer/CollectionTitle
 
@@ -12,12 +12,6 @@ extends View
 ## (used by pinned platform tabs).
 @export var platform_slug: String = ""
 
-var _total_games: int = 0
-var _is_loading: bool = false
-
-# One-shot guard: the manual is_database_ready() path and the database_ready
-# signal can both fire for the same view.
-var _database_ready_handled: bool = false
 var _total_count_load_pending: bool = false
 var _collection_reload_scheduled: bool = false
 var _scheduled_preserve_cache: bool = false
@@ -26,6 +20,7 @@ var _trailing_preserve_cache: bool = false
 
 func _exit_tree() -> void:
 	_disconnect_signals()
+	super._exit_tree()
 
 func _enter_tree() -> void:
 	_connect_signals()
@@ -77,35 +72,25 @@ func _disconnect_signals() -> void:
 		UIManager.modal_item_selected.disconnect(_on_modal_item_selected)
 
 func _ready():
+	uses_platform_indicator = false
+	uses_az_carousel = false
 	if favorites_mode:
+		library_mode = "favorites"
 		_refresh_favorites_collection_id()
 	elif not platform_slug.is_empty():
+		library_mode = "platform"
 		view_name = _platform_view_name(platform_slug)
-	elif collection_name.is_empty() and collection_id != 0:
-		var collection = DataManager.get_collection(collection_id)
-		if collection:
-			collection_name = collection.get("name", "")
+	else:
+		library_mode = "collection"
+		if collection_name.is_empty() and collection_id != 0:
+			var collection = DataManager.get_collection(collection_id)
+			if collection:
+				collection_name = collection.get("name", "")
 		view_name = _collection_view_name(collection_id)
 	
+	super._ready()
 	if title_label:
 		title_label.text = collection_name
-	
-	games_grid = $MarginContainer/VBoxContainer/VirtualScrollGridContainer as VirtualScrollGridContainer
-	if not games_grid:
-		push_error("[CollectionView] games_grid is null! Cannot initialize.")
-		return
-	
-	var card_scene = load("res://components/cards/game_card.tscn") as PackedScene
-	var initial_zoom: float = 0.25
-	if UIManager and UIManager.card_settings_state:
-		var zoom_state = UIManager.card_settings_state
-		initial_zoom = zoom_state.card_zoom_ratio if zoom_state.layout_mode == 0 else zoom_state.card_zoom_list_ratio
-	games_grid.setup(card_scene, 0, initial_zoom)
-	games_grid.items_requested.connect(_on_items_requested)
-	games_grid.item_created.connect(_on_card_created)
-	
-	_update_grid_orientation()
-	reconnect_viewport()
 
 static func _collection_view_name(id: int) -> String:
 	return "Collection_%d" % id
@@ -180,7 +165,7 @@ func _on_setting_changed(_value: Variant, setting: SettingsVar) -> void:
 	if setting.property_name in ["hide_games_without_covers", "fold_romm_siblings"]:
 		_load_total_count(false)
 
-func _load_total_count(preserve_cache: bool = false) -> void:
+func _load_total_count(preserve_cache: bool = false, _on_complete: Callable = Callable()) -> void:
 	if _total_count_load_pending:
 		if not _total_count_reload_dirty:
 			_trailing_preserve_cache = preserve_cache
@@ -333,7 +318,7 @@ func on_view_show() -> void:
 		games_grid._request_missing_data()
 
 func on_view_hide() -> void:
-	view_hidden.emit()
+	super.on_view_hide()
 
 func rebuild_grid(refresh_effects: bool = false, preserve_data: bool = true) -> void:
 	_update_grid_orientation()

@@ -27,7 +27,12 @@ var _database_ready_handled: bool = false
 var _steam_games: Array[GameResource] = []
 var _steam_loaded: bool = false
 
-# Cached merged list of DB + Steam games (rebuilt when dirty)
+# Installed native ports, also transient and kept out of the games table.
+var _port_games: Array[GameResource] = []
+var _port_games_count: int = 0
+var _port_loaded: bool = false
+
+# Cached merged list of DB + Steam + installed-port games (rebuilt when dirty)
 var _merged_games_cache: Array[GameResource] = []
 var _merged_cache_dirty: bool = true
 var _merged_cache_start: int = 0
@@ -111,6 +116,8 @@ func _connect_signals() -> void:
 			LaunchManager.steam_games_updated.connect(_on_steam_games_updated)
 		if not LaunchManager.game_launched.is_connected(_on_game_launched):
 			LaunchManager.game_launched.connect(_on_game_launched)
+		if not LaunchManager.port_catalog_updated.is_connected(_on_port_catalog_updated):
+			LaunchManager.port_catalog_updated.connect(_on_port_catalog_updated)
 		if LaunchManager.update and not LaunchManager.update.update_session_finished.is_connected(_on_update_session_finished):
 			LaunchManager.update.update_session_finished.connect(_on_update_session_finished)
 	if UIManager and not UIManager.modal_item_selected.is_connected(_on_modal_item_selected):
@@ -137,6 +144,8 @@ func _exit_tree() -> void:
 			LaunchManager.steam_games_updated.disconnect(_on_steam_games_updated)
 		if LaunchManager.game_launched.is_connected(_on_game_launched):
 			LaunchManager.game_launched.disconnect(_on_game_launched)
+		if LaunchManager.port_catalog_updated.is_connected(_on_port_catalog_updated):
+			LaunchManager.port_catalog_updated.disconnect(_on_port_catalog_updated)
 		if LaunchManager.update and LaunchManager.update.update_session_finished.is_connected(_on_update_session_finished):
 			LaunchManager.update.update_session_finished.disconnect(_on_update_session_finished)
 	if is_instance_valid(SystemManager) and SystemManager.download and SystemManager.download.download_completed.is_connected(_on_download_completed):
@@ -170,6 +179,8 @@ func _load_total_count(preserve_cache: bool = false, trigger_scan_if_empty: bool
 		var phase_start_us := Time.get_ticks_usec()
 		_load_steam_games()
 		if DEBUG_LOG: print("[HomeView] _load_steam_games elapsed_us=", Time.get_ticks_usec() - phase_start_us)
+	if not _port_loaded or (reload_steam and not preserve_cache):
+		_load_port_games()
 
 	# If the database is already ready AND the count cache is warm, set the count
 	# synchronously so the grid can settle with the correct total on the first
@@ -187,7 +198,8 @@ func _load_total_count(preserve_cache: bool = false, trigger_scan_if_empty: bool
 
 		_db_games_count = count
 		_steam_games_count = _steam_games.size()
-		_total_games = _db_games_count + _steam_games_count
+		_port_games_count = _port_games.size()
+		_total_games = _db_games_count + _steam_games_count + _port_games_count
 
 		# Clear the cached windows when total changes significantly
 		if not preserve_cache:
@@ -233,7 +245,8 @@ func _load_total_count(preserve_cache: bool = false, trigger_scan_if_empty: bool
 
 			_db_games_count = count
 			_steam_games_count = _steam_games.size()
-			_total_games = _db_games_count + _steam_games_count
+			_port_games_count = _port_games.size()
+			_total_games = _db_games_count + _steam_games_count + _port_games_count
 
 			# Clear the cached windows when total changes significantly
 			if not preserve_cache:
@@ -287,6 +300,30 @@ func _load_steam_games() -> void:
 	_steam_loaded = true
 	_merged_cache_dirty = true
 
+
+func _load_port_games() -> void:
+	if LaunchManager.ports:
+		LaunchManager.ports.ensure_catalog_loaded()
+		if LaunchManager.ports.is_catalog_ready():
+			_port_games = LaunchManager.ports.get_installed_games()
+			_port_games.sort_custom(func(a: GameResource, b: GameResource) -> bool:
+				return a.last_played > b.last_played
+			)
+			_port_loaded = true
+	_port_games_count = _port_games.size()
+	_merged_cache_dirty = true
+
+
+func _non_db_games() -> Array[GameResource]:
+	var games: Array[GameResource] = []
+	games.append_array(_steam_games)
+	games.append_array(_port_games)
+	games.sort_custom(func(a: GameResource, b: GameResource) -> bool:
+		return a.last_played > b.last_played
+	)
+	return games
+
+
 func _prefetch_first_page() -> void:
 	"""Warm the merged-games cache for the first page before the grid asks for it.
 
@@ -307,7 +344,7 @@ func _prefetch_first_page() -> void:
 				var fetch_offset = max(0, offset - buffer)
 				var fetch_limit = max(limit + buffer * 2, 50)
 				var db_games = DataManager.get_downloaded_games_paginated(fetch_offset, fetch_limit)
-				_merged_games_cache = _merge_all_games_by_last_played(db_games, _steam_games)
+				_merged_games_cache = _merge_all_games_by_last_played(db_games, _non_db_games())
 				_merged_cache_start = fetch_offset
 				_merged_cache_end = fetch_offset + _merged_games_cache.size()
 				_merged_cache_dirty = false
@@ -398,7 +435,7 @@ func _on_items_requested(offset: int, limit: int, is_preload: bool = false):
 				# batches don't create an undersized cache that immediately misses.
 				var fetch_limit = max(limit + buffer * 2, 50)
 				var db_games = DataManager.get_downloaded_games_paginated(fetch_offset, fetch_limit)
-				_merged_games_cache = _merge_all_games_by_last_played(db_games, _steam_games)
+				_merged_games_cache = _merge_all_games_by_last_played(db_games, _non_db_games())
 				_merged_cache_start = fetch_offset
 				_merged_cache_end = fetch_offset + _merged_games_cache.size()
 				_merged_cache_dirty = false
@@ -434,40 +471,27 @@ func _on_items_requested(offset: int, limit: int, is_preload: bool = false):
 			if DEBUG_LOG: print("[HomeView] on_items_loaded callback: offset=", response_offset, " count=", games.size(), " elapsed_us=", Time.get_ticks_usec() - callback_start_us, " total_request_us=", Time.get_ticks_usec() - request_start_us)
 	)
 
-func _merge_all_games_by_last_played(db_games: Array[GameResource], steam_games: Array[GameResource]) -> Array[GameResource]:
-	"""Merge DB games with Steam games, sorted by last_played descending.
-	
-	This creates a unified list where both types of games are interleaved
-	based on their last_played timestamp.
-	"""
+func _merge_all_games_by_last_played(db_games: Array[GameResource], non_db_games: Array[GameResource]) -> Array[GameResource]:
+	"""Merge DB games with Steam games and installed ports by last_played."""
 	var merged: Array[GameResource] = []
-	
-	# Create working copies of both lists
-	var db_idx = 0
-	var steam_idx = 0
-	
-	# Merge sort style: compare heads and take the larger last_played
-	while db_idx < db_games.size() or steam_idx < steam_games.size():
+	var db_idx := 0
+	var non_db_idx := 0
+	while db_idx < db_games.size() or non_db_idx < non_db_games.size():
 		if db_idx >= db_games.size():
-			# Only Steam games left
-			merged.append(steam_games[steam_idx])
-			steam_idx += 1
-		elif steam_idx >= steam_games.size():
-			# Only DB games left
+			merged.append(non_db_games[non_db_idx])
+			non_db_idx += 1
+		elif non_db_idx >= non_db_games.size():
 			merged.append(db_games[db_idx])
 			db_idx += 1
 		else:
-			# Compare timestamps and take the larger one (more recent)
 			var db_game = db_games[db_idx]
-			var steam_game = steam_games[steam_idx]
-			
-			if steam_game.last_played > db_game.last_played:
-				merged.append(steam_game)
-				steam_idx += 1
+			var non_db_game = non_db_games[non_db_idx]
+			if non_db_game.last_played > db_game.last_played:
+				merged.append(non_db_game)
+				non_db_idx += 1
 			else:
 				merged.append(db_game)
 				db_idx += 1
-	
 	return merged
 
 func rebuild_grid(refresh_effects: bool = false, preserve_data: bool = true) -> void:
@@ -573,6 +597,9 @@ func _on_game_launched(game: GameResource):
 				return a.last_played > b.last_played
 			)
 
+	if game.source == "port":
+		_load_port_games()
+
 	# Reload data to get new sort order (don't preserve cache)
 	# Don't reload Steam games - we just updated the cache with new timestamps
 	_load_total_count(false, false, Callable(), false)
@@ -581,6 +608,18 @@ func _on_steam_games_updated():
 	"""Called when Steam games are imported or removed - refresh grid."""
 	# Reload total count and refresh grid (don't preserve cache)
 	_load_total_count(false)
+
+
+func _on_port_catalog_updated() -> void:
+	"""Refresh installed-port cards after catalog, install, or launch updates."""
+	_port_loaded = false
+	_load_port_games()
+	_merged_games_cache.clear()
+	_merged_cache_start = 0
+	_merged_cache_end = 0
+	_merged_cache_dirty = true
+	_load_total_count(false, false, Callable(), false)
+
 
 func _on_game_home_visibility_changed(_game: GameResource):
 	"""A Home hide/unhide (details-sheet eye) needs a grid rebuild in both
@@ -654,7 +693,9 @@ func _on_modal_item_selected(item_id: String, context: Dictionary):
 	# Only handle modal actions if this view is currently active
 	if not UIManager.is_current_view(view_name):
 		return
-	
+	if LaunchManager.ports.handle_context_action(item_id, context):
+		return
+
 	var romm_id = context.get("romm_id", 0)
 	
 	match item_id:
@@ -724,7 +765,7 @@ func _on_modal_item_selected(item_id: String, context: Dictionary):
 						if steam_idx >= 0:
 							_steam_games.remove_at(steam_idx)
 							_steam_games_count = _steam_games.size()
-							_total_games = _db_games_count + _steam_games_count
+							_total_games = _db_games_count + _steam_games_count + _port_games_count
 					
 					# Force refresh the grid (don't preserve cache to remove the deleted game)
 					_load_total_count(false, false, func():

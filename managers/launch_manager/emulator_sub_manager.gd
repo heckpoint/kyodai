@@ -2535,7 +2535,7 @@ func _queue_emulator_download(emulator_id: String, _emulator_name: String, step_
 		"destination_path": destination_path,
 		# API-attested SHA-256 from the release listing ("" = host publishes
 		# none, verification skipped). Verified before any extract/install.
-		"expected_sha256": expected_sha256,
+		"expected_sha256": expected_sha256 if expected_sha256 != "" else str(step_config.get("expected_sha256", step_config.get("sha256", ""))),
 		"callback": func(success: bool, message: String):
 			if not success:
 				_emulator_install_progress[emulator_id] = message if message != "" else "Download failed"

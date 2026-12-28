@@ -279,7 +279,8 @@ func sync_zoom_slider_to_view(view_name: String) -> void:
 
 	if _zoom_slider:
 		_zoom_slider.visible = true
-	_set_platform_indicator_visible(view_name == "Library")
+	var current_view = UIManager.get_view(view_name)
+	_set_platform_indicator_visible(current_view is LibraryView and current_view.uses_platform_indicator)
 
 	var view = UIManager.get_view(view_name)
 	if not view:

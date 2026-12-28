@@ -1806,7 +1806,7 @@ func fetch_saves(rom_id: int, device_id: String = "", callback: Callable = Calla
 					callback.call([], "Invalid response format")
 			else:
 				if error == "HTTP error: 404":
-					error = "RomM server does not support save syncing (404). Please update RomM to a version that includes the saves API."
+					error = "HTTP error: 404 (device_id not recognized by RomM)"
 				callback.call([], error)
 	)
 

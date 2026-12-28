@@ -787,7 +787,7 @@ func apply_cover_folding_to_database(callback: Callable = Callable()):
 			var games_folded = 0
 
 			# Apply all group updates in a single transaction
-			if not data_manager.database.query_bool_unlocked("BEGIN IMMEDIATE TRANSACTION"):
+			if not data_manager.database.begin_write_transaction_unlocked():
 				data_manager.database.unlock()
 				return 0
 
@@ -833,9 +833,9 @@ func apply_cover_folding_to_database(callback: Callable = Callable()):
 				games_folded += games.size() - 1
 
 			if tx_ok:
-				data_manager.database.query_bool_unlocked("COMMIT")
+				data_manager.database.finish_write_transaction_unlocked(true)
 			else:
-				data_manager.database.query_bool_unlocked("ROLLBACK")
+				data_manager.database.finish_write_transaction_unlocked(false)
 				games_folded = 0
 			data_manager.database.unlock()
 

@@ -2,8 +2,7 @@
 
 ship w music
 Docs: there is no docs/ folder and no AGENTS.md; todo.txt
-flex-grid sizes and card widgets (random, etc..)
-hl2b, playtime in gui
+hl2b (https://github.com/rommapp/romm/pull/5964), playtime in gui
 armada support
 
 ## romm (prs):
@@ -24,6 +23,7 @@ armada support
 	- resolver: android - melonds private path, uneditable/readable pref file
 
 ## general UI
+	flex-grid sizes and card widgets (random, etc..)
 	widgets (snap to screen regions? snap to grid?)
 		- game title, etc
 	x "case wrap" card effect (spine + label, maybe varying by platform?)

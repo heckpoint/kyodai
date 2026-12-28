@@ -1502,13 +1502,13 @@ func _fetch_remote_details(for_romm_id: int) -> void:
 func _populate_manuals(game: GameResource) -> void:
 	if not is_instance_valid(manuals_row):
 		return
-	if game.source != "romm":
+	if game.source != "romm" and game.source != "port":
 		_set_manual_entries([])
 		return
 	_set_manual_owner(game.selected_sibling_id if game.selected_sibling_id > 0 else game.romm_id)
 
 func _set_manual_owner(romm_id: int) -> void:
-	if _current_game == null or _current_game.source != "romm":
+	if _current_game == null or (_current_game.source != "romm" and _current_game.source != "port"):
 		return
 	if romm_id == _current_game.romm_id:
 		_set_manual_entries(_current_game.manual_entries)
@@ -1654,6 +1654,47 @@ const RELATED_TYPE_LABELS := {
 	"similar": "Similar",
 }
 
+var _related_catalog_connected := false
+
+
+func _related_source_identity(game: GameResource) -> Dictionary:
+	var source_game := game
+	if game.source == "port":
+		var matched: Array = game.port_entry.get("matched_romm_ids", [])
+		if not matched.is_empty():
+			source_game = DataManager.get_game_by_id(int(matched[0]))
+	return {
+		"igdb_id": int(source_game.igdb_id) if source_game else 0,
+		"title": source_game.title.to_lower() if source_game else "",
+	}
+
+
+func _related_ports(game: GameResource) -> Array[GameResource]:
+	var out: Array[GameResource] = []
+	if not LaunchManager.ports.is_catalog_ready():
+		return out
+	var identity := _related_source_identity(game)
+	for port in LaunchManager.ports.get_catalog_games():
+		if game.source == "port" and port.port_id == game.port_id:
+			continue
+		var entry: Dictionary = port.port_entry
+		var port_igdb := int(entry.get("igdb_id", 0))
+		var game_title := str(entry.get("game_title", "")).to_lower()
+		if identity.igdb_id > 0 and port_igdb == identity.igdb_id:
+			out.append(port)
+		elif identity.title != "" and game_title == identity.title:
+			out.append(port)
+	return out
+
+
+func _on_related_catalog_ready() -> void:
+	if not _related_catalog_connected:
+		return
+	_related_catalog_connected = false
+	if _current_game:
+		_populate_related_games(_current_game)
+
+
 func _populate_related_games(game: GameResource) -> void:
 	if not is_instance_valid(related_section) or not is_instance_valid(related_row):
 		return
@@ -1662,17 +1703,28 @@ func _populate_related_games(game: GameResource) -> void:
 		child.queue_free()
 	related_section.visible = false
 
+	if not LaunchManager.ports.is_catalog_ready():
+		LaunchManager.ports.ensure_catalog_loaded()
+		if not _related_catalog_connected:
+			_related_catalog_connected = true
+			LaunchManager.port_catalog_updated.connect(_on_related_catalog_ready, CONNECT_ONE_SHOT)
+
 	var related := game.get_igdb_related_games()
-	_related_games_count = related.size()
+	var native_ports := _related_ports(game)
+	_related_games_count = related.size() + native_ports.size()
 	var for_romm_id := game.romm_id
-	if related.is_empty():
+	if related.is_empty() and native_ports.is_empty():
 		_update_related_tab_visibility()
 		return
 	if is_instance_valid(related_header):
-		related_header.text = "Related Games (%d)" % related.size()
+		related_header.text = "Related Games (%d)" % _related_games_count
 
 	var igdb_ids: Array = []
 	var titles: Array = []
+	# Native port cards always lead the row; IGDB-owned cards sort within the
+	# IGDB subsection that follows them.
+	for port_game in native_ports:
+		_add_related_port_card(port_game)
 	for entry in related:
 		_add_related_card(entry)
 		var raw_id = entry.get("id", 0)
@@ -1710,15 +1762,16 @@ func _populate_related_games(game: GameResource) -> void:
 			var by_igdb: Dictionary = matches.get("by_igdb", {})
 			var by_title: Dictionary = matches.get("by_title", {})
 			var cards := related_row.get_children()
-			var owned_pos := 0
-			for i in range(mini(cards.size(), related.size())):
+			var owned_pos := native_ports.size()
+			for i in range(native_ports.size(), mini(cards.size(), native_ports.size() + related.size())):
 				var romm_id := 0
-				var raw_id = related[i].get("id", 0)
+				var related_index := i - native_ports.size()
+				var raw_id = related[related_index].get("id", 0)
 				var igdb_id := int(raw_id) if raw_id != null else 0
 				if igdb_id > 0 and by_igdb.has(igdb_id):
 					romm_id = by_igdb[igdb_id]
-				elif by_title.has(titles[i].to_lower()):
-					romm_id = by_title[titles[i].to_lower()]
+				elif by_title.has(titles[related_index].to_lower()):
+					romm_id = by_title[titles[related_index].to_lower()]
 				if romm_id > 0:
 					_mark_related_card_owned(cards[i], romm_id)
 					# Owned games surface to the front in stable relative order.
@@ -1802,6 +1855,36 @@ func _add_related_card(entry: Dictionary) -> void:
 			if is_instance_valid(card) and texture:
 				card.media_texture = texture
 		)
+
+func _port_cover_url(port_game: GameResource) -> String:
+	var url := str(port_game.cover_url)
+	if url == "":
+		url = str(port_game.cover_path)
+	# Local user:// cache paths are not valid for the HTTP image loader; RomM
+	# relative /assets paths resolve through the configured server URL instead.
+	if url == "" or url.begins_with("user://"):
+		return ""
+	return SystemManager.network.build_media_url(url)
+
+
+func _add_related_port_card(port_game: GameResource) -> void:
+	var entry := {
+		"id": int(port_game.port_entry.get("igdb_id", 0)),
+		"name": port_game.title,
+		"type": "port",
+		"cover_url": _port_cover_url(port_game),
+	}
+	_add_related_card(entry)
+	var item := related_row.get_child(related_row.get_child_count() - 1) as Control
+	var card := item.get_node_or_null("Card") as M3Card
+	if card:
+		card.clickable = true
+		card.focus_mode = Control.FOCUS_ALL
+		card.pressed.connect(_on_related_card_pressed.bind(port_game.romm_id))
+	var caption := item.get_node_or_null("Caption") as M3Label
+	if caption:
+		caption.text = "Port - " + port_game.title
+
 
 func _mark_related_card_owned(item: Control, romm_id: int) -> void:
 	var card := item.get_node_or_null("Card") as M3Card
@@ -2261,6 +2344,11 @@ func _update_action_button() -> void:
 		action_button.icon_name = "play"
 		return
 
+	if _current_game.source == "port":
+		action_button.text = "Play" if LaunchManager.ports.is_port_installed(_current_game.port_id) else "Install & Play"
+		action_button.icon_name = "play"
+		return
+
 	if _current_game.is_active_variant_downloaded():
 		action_button.text = "Launch"
 		action_button.icon_name = "play"
@@ -2270,6 +2358,16 @@ func _update_action_button() -> void:
 
 func _update_sync_ui() -> void:
 	if not sync_button or not sync_status_label or not _current_game:
+		return
+	if _current_game.source == "port":
+		var has_layout := DataManager.has_port_save_layout(_current_game)
+		sync_button.visible = has_layout
+		sync_status_label.visible = has_layout
+		if has_layout:
+			sync_button.text = "Sync Saves"
+			sync_button.modulate = Color.WHITE
+			sync_button.disabled = false
+			sync_status_label.text = DataManager.get_port_save_status_text(_current_game)
 		return
 
 	var emulator_id = LaunchManager.resolve_emulator_for_game(_current_game)
@@ -2293,6 +2391,22 @@ func _update_sync_ui() -> void:
 
 func _on_sync_button_pressed() -> void:
 	if not _current_game:
+		return
+
+	if _current_game.source == "port":
+		sync_button.disabled = true
+		sync_button.text = "Syncing..."
+		DataManager.sync_port_saves(_current_game, func(success: bool, message: String):
+			if not is_instance_valid(sync_button):
+				return
+			sync_button.disabled = false
+			sync_button.text = "Sync Saves"
+			_update_sync_ui()
+			if success:
+				SystemManager.notifications.show_notification("Save sync complete", SystemManager.notifications.Type.SUCCESS)
+			else:
+				SystemManager.notifications.show_notification("Save sync: " + message, SystemManager.notifications.Type.ERROR)
+		)
 		return
 
 	var emulator_id = LaunchManager.resolve_emulator_for_game(_current_game)
@@ -2325,6 +2439,13 @@ func _on_action_button_pressed() -> void:
 
 	# Skip file check for Steam games - they don't have physical files
 	if _current_game.source == "steam":
+		_setup_launch_transition_source()
+		LaunchManager.launch_game(_current_game)
+		return
+
+	# Native ports: install the pinned binary + provision a compatible ROM from
+	# the synced RomM library instead of downloading a ROM into the games folder.
+	if _current_game.source == "port":
 		_setup_launch_transition_source()
 		LaunchManager.launch_game(_current_game)
 		return

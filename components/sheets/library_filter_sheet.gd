@@ -64,10 +64,13 @@ func _build_content() -> void:
 	bar.add_child(_clear_button)
 	_content_slot.add_child(bar)
 
-func reload_options() -> void:
+func reload_options(options_override: Dictionary = {}) -> void:
 	"""Fetch distinct filter values and rebuild the chip rows."""
 	if _panel:
-		_panel.load_options()
+		if options_override.is_empty():
+			_panel.load_options()
+		else:
+			_panel.load_options_with_override(options_override)
 
 func _on_panel_filters_changed(filters: Dictionary) -> void:
 	_update_clear_button()
@@ -162,7 +165,7 @@ static func sync_selection(filters: Dictionary) -> void:
 	if _instance and is_instance_valid(_instance) and _instance._panel:
 		_instance._panel.set_selected_filters(filters)
 
-static func show_sheet(current_filters: Dictionary = {}) -> LibraryFilterSheet:
+static func show_sheet(current_filters: Dictionary = {}, options_override: Dictionary = {}) -> LibraryFilterSheet:
 	_ensure_instance(false)
 
 	_instance.headline_text = "Filters"
@@ -171,10 +174,11 @@ static func show_sheet(current_filters: Dictionary = {}) -> LibraryFilterSheet:
 	# Two-phase show: load filter options before presenting. When the caller
 	# already has active filters (e.g. a company filter applied from the
 	# details sheet), seed the panel's selection state instead so unrendered
-	# kinds survive the rebuild.
-	var prepare_cb: Callable = _instance.reload_options
-	if not current_filters.is_empty() and _instance._panel:
-		prepare_cb = _instance._panel.set_selected_filters.bind(current_filters)
+	# kinds survive the rebuild. options_override supplies view-specific options
+	# (Ports) instead of the global DataManager filter values. Always seed from
+	# the calling view so a persistent sheet never leaks chips across tabs.
+	var prepare_cb: Callable = func():
+		_instance._panel.set_selected_filters(current_filters, options_override)
 	_instance.show_prepared(prepare_cb)
 	_instance._focus_first_chip()
 	return _instance

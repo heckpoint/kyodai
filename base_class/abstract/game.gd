@@ -122,6 +122,22 @@ const FSM := preload("res://managers/system_manager/filesystem_sub_manager.gd")
 ## Steam App ID for Steam games (source == "steam")
 @export var steam_app_id: int = 0
 
+## Hash of the ROM's own bytes as reported by RomM at scan time (not the zip
+## container). Used by native-port compatibility matching against a specific
+## recomp/source-port's required dump.
+@export var sha1_hash: String = ""
+@export var sha256_hash: String = ""
+@export var crc_hash: String = ""
+
+## Native-port metadata (transient; source == "port"). `port_entry` holds the
+## curated port record from data/ports_manifest.json (+ first-party overlay).
+## These are never written to the games table.
+var port_id: String = ""
+var port_entry: Dictionary = {}
+## Content hashes for this ROM and, when archived, each inner member. Used by
+## PortRomMatcher to find a compatible dump even inside .zip/.7z/multi-file ROMs.
+var rom_hash_entries: Array[Dictionary] = []
+
 ## Transient: RomM's own "main sibling" flag for this rom (rom_user.is_main_sibling),
 ## captured during sync to pick the canonical master entry for a sibling group.
 var romm_is_main_sibling: bool = false

@@ -1,6 +1,8 @@
 class_name FilterChipsPanel
 extends VBoxContainer
 
+const PortSupport := preload("res://utils/ports/port_support.gd")
+
 ## Reusable filter chip rows built from the normalized library filter values
 ## (play states, genres, game modes, ESRB/PEGI age ratings). Chips are
 ## tri-state: click once to include, again to exclude, a third time for
@@ -36,12 +38,20 @@ func refresh_scale() -> void:
 	# survives, so chip states are preserved.
 	load_options()
 
-func load_options() -> void:
-	"""Fetch distinct filter values and rebuild the chip rows."""
+func load_options(options_override: Dictionary = {}) -> void:
+	"""Fetch distinct filter values and rebuild the chip rows. An explicit
+	options_override (Ports) skips the global DataManager filter values."""
+	if not options_override.is_empty():
+		_populate(options_override)
+		return
 	if not DataManager or not DataManager.is_database_ready():
 		return
 	var options: Dictionary = DataManager.get_filter_options()
 	_populate(options)
+
+
+func load_options_with_override(options_override: Dictionary) -> void:
+	_populate(options_override)
 
 func clear_all() -> void:
 	_selected.clear()
@@ -55,7 +65,7 @@ func has_active_filters() -> bool:
 ## Seed selections from an external filters dict (kind -> {include, exclude}).
 ## Kinds without rendered chips (e.g. company) are kept in _selected so they
 ## round-trip through get_active_filters() and clear via clear_all().
-func set_selected_filters(filters: Dictionary) -> void:
+func set_selected_filters(filters: Dictionary, options_override: Dictionary = {}) -> void:
 	_selected.clear()
 	for kind in filters:
 		var spec = filters[kind]
@@ -69,7 +79,10 @@ func set_selected_filters(filters: Dictionary) -> void:
 			if not _selected.has(kind):
 				_selected[kind] = {}
 			_selected[kind][value] = M3Chip.ChipState.EXCLUDE
-	load_options()
+	if options_override.is_empty():
+		load_options()
+	else:
+		load_options_with_override(options_override)
 
 func get_active_filters() -> Dictionary:
 	var out: Dictionary = {}
@@ -117,6 +130,12 @@ func _populate(options: Dictionary) -> void:
 			_add_chip_subgroup(section, "ESRB", "esrb", esrb)
 		if not pegi.is_empty():
 			_add_chip_subgroup(section, "PEGI", "pegi", pegi)
+	# Optional Ports-only sections (present only in options_override, so the
+	# library/collection filter sheet keeps its existing shape).
+	if not options.get("port_kind", []).is_empty():
+		_add_chip_section("Port Type", "port_kind", options.get("port_kind", []))
+	if not options.get("setup_tier", []).is_empty():
+		_add_chip_section("Setup", "setup_tier", options.get("setup_tier", []))
 	# Kinds with no options section (company, release_week) only render their
 	# currently-selected values, applied externally (details sheet chips).
 	for kind in SELECTED_ONLY_KINDS:
@@ -188,11 +207,22 @@ func _make_flow(section: VBoxContainer) -> HFlowContainer:
 	section.add_child(flow)
 	return flow
 
+func _filter_display_text(kind: String, value: String) -> String:
+	if kind == "setup_tier":
+		return PortSupport.setup_tier_filter_label(value)
+	if kind == "port_kind":
+		match value:
+			"source_port": return "Source Port"
+			"recomp": return "Recomp"
+			"port": return "Port"
+	return value
+
+
 func _add_chip(kind: String, value: String, flow: HFlowContainer, display_text: String = "") -> void:
 	var chip := M3Chip.new()
 	chip.chip_variant = M3Chip.ChipVariant.FILTER
 	chip.tri_state = true
-	chip.text = display_text if display_text != "" else value
+	chip.text = display_text if display_text != "" else _filter_display_text(kind, value)
 	# Restore state before connecting so no spurious state_changed fires.
 	chip.set_chip_state(_selected.get(kind, {}).get(value, M3Chip.ChipState.NEUTRAL))
 	chip.state_changed.connect(_on_chip_state_changed.bind(kind, value))

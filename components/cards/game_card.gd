@@ -3,6 +3,7 @@ class_name GameCard
 extends M3Card
 
 const FSM := preload("res://managers/system_manager/filesystem_sub_manager.gd")
+const PS := preload("res://utils/ports/port_support.gd")
 
 signal download_requested(game: GameResource)
 signal game_changed(game: GameResource)
@@ -160,24 +161,14 @@ var _media_loader: CardMediaLoader = null
 var _base_decode_bucket: int = 0
 const TRANSFORM_DECODE_OVERSAMPLE_CAP := 2.0
 
-var _badge_update_pending: bool = false
+var _setup_badge_update_pending: bool = false
+var _setup_badge: BadgeEffect = null
+var _focus_setup_badge: BadgeEffect = null
+const SETUP_BADGE_DRAW_INDEX: int = 50
 
-# Platform badge icon assets
-const PLATFORM_ICON_DIR := "res://assets/icons/platforms"
-const PLATFORM_ICON_MAP := {
-	"psx": "ps",
-	"ps4": "ps4--1",
-	"genesis": "genesis-slash-megadrive",
-	"tg16": "turbografx16--1",
-	"turbografx-cd": "turbografx16--1",
-}
-static var _platform_icon_cache: Dictionary = {}
-static var _platform_icon_missing_warnings: Dictionary = {}
-const _MAX_PLATFORM_ICON_WARNINGS: int = 64
-
+## Kept as a no-op for callers from the retired platform-icon badge path.
 static func clear_platform_icon_cache() -> void:
-	_platform_icon_cache.clear()
-	_platform_icon_missing_warnings.clear()
+	pass
 
 # Focus
 const FOCUS_TWEEN_DURATION: float = 0.12
@@ -211,7 +202,7 @@ func _sync_focus_state_from_viewport() -> void:
 	# subsequent media-stack rebuild can see the correct focus state.
 	if _is_focused and not _focus_stack:
 		_build_focus_stack()
-		_update_platform_badge()
+		_update_setup_badges()
 	if _is_focused:
 		_try_unwrap_present()
 
@@ -837,7 +828,7 @@ func _refresh_card_visuals() -> void:
 	# Hot-reload configs when possible; full rebuild only when the caller forces
 	# it or the effect ID set actually changed.
 	_build_media_stack()
-	_update_platform_badge()
+	_update_setup_badges()
 	_update_card_text()
 	# Now that both media and focus stacks exist, run the focus tween.
 	if _focus_stack:
@@ -932,6 +923,10 @@ func reset(for_pooling: bool = false) -> void:
 	supporting_text = ""
 
 	if for_pooling:
+		if _setup_badge:
+			_setup_badge.set_visible(false)
+		if _focus_setup_badge:
+			_focus_setup_badge.set_visible(false)
 		# Hide and clear textures but keep stacks allocated for fast reuse.
 		# Clear the cached texture so a pooled card never briefly renders the
 		# previous game's cover when it's recycled for a different index.
@@ -960,6 +955,12 @@ func reset(for_pooling: bool = false) -> void:
 			_focus_stack.set_game_texture(null)
 			_focus_stack.free_rids()
 			_focus_stack = null
+		if _setup_badge:
+			_setup_badge.free_rid()
+			_setup_badge = null
+		if _focus_setup_badge:
+			_focus_setup_badge.free_rid()
+			_focus_setup_badge = null
 
 ## Show the shimmer skeleton while the card has no data yet. The grid calls
 ## this when a card enters the flow before its game is cached; the media
@@ -1040,6 +1041,9 @@ func _persist_unwrapped() -> void:
 	if game.source == "steam":
 		if LaunchManager and LaunchManager.steam:
 			LaunchManager.steam.update_unwrapped(game.steam_app_id, true)
+	elif game.source == "port":
+		if LaunchManager and LaunchManager.ports:
+			LaunchManager.ports.set_unwrapped(game)
 	elif DataManager:
 		DataManager.update_game_unwrapped(game.romm_id, true)
 
@@ -1055,18 +1059,18 @@ func set_placeholder(enabled: bool) -> void:
 		_present_wrap.set_visible(not enabled and _is_present_wrapped())
 
 func _update_display():
+	_update_setup_badges()
 	if not game or not is_node_ready():
 		return
-	_update_platform_badge()
 	_update_present_wrap()
 	_load_cover(false)
 	_update_card_text()
 	_sync_media_only_text_fallback()
 
 func _update_display_with_priority(high_priority: bool):
+	_update_setup_badges()
 	if not game or not is_node_ready():
 		return
-	_update_platform_badge()
 	_update_present_wrap()
 	# If the texture is already cached and the game hasn't changed, reuse it
 	# synchronously to avoid the empty-card flash during recycling.
@@ -1077,143 +1081,44 @@ func _update_display_with_priority(high_priority: bool):
 	_update_card_text()
 	_sync_media_only_text_fallback()
 
-func _deferred_update_platform_badge():
-	_badge_update_pending = false
-	_update_platform_badge()
-
-static func _resolve_platform_icon_name(slug: String) -> String:
-	return PLATFORM_ICON_MAP.get(slug, slug)
+func _deferred_update_setup_badges():
+	_setup_badge_update_pending = false
+	_update_setup_badges()
 
 
-static func _get_platform_icon_texture(slug: String, is_wordmark: bool) -> Texture2D:
-	if slug.is_empty():
-		return null
+func _update_setup_badges():
+	var is_port := game != null and game.source == "port"
+	var tier := str(game.port_entry.get("selected_build", {}).get("setup_tier", "guided")) if is_port else "guided"
+	var is_guided := is_port and tier == "guided"
+	var text := PS.setup_badge_label(tier) if is_guided else ""
+	var background := M3Theme.get_error_container() if is_guided else M3Theme.get_primary_container()
+	var foreground := M3Theme.get_on_error_container() if is_guided else M3Theme.get_on_primary_container()
+	var show_base := is_guided and text != "" and (not _is_focused or _focus_stack == null)
+	var show_focus := is_guided and text != "" and _is_focused and _focus_stack != null
 
-	var filename := _resolve_platform_icon_name(slug)
-	var prefix := "wordmark_" if is_wordmark else "icon_"
-	var path := PLATFORM_ICON_DIR + "/" + prefix + filename + ".png"
+	if _setup_badge == null and is_guided:
+		_setup_badge = BadgeEffect.new()
+		_setup_badge.initialize(_media_container, {})
+		_setup_badge.set_z_index(SETUP_BADGE_DRAW_INDEX)
+	if _setup_badge:
+		_setup_badge.rebind_media_container(_media_container)
+		if _media_stack:
+			_setup_badge.set_parent_rid(_media_stack.get_composition_parent_rid(_media_canvas_item))
+		_setup_badge.set_offset_rect(Rect2(Vector2.ZERO, _media_bounds.size))
+		_setup_badge.set_badge_content(text, background, foreground)
+		_setup_badge.set_visible(show_base)
 
-	if _platform_icon_cache.has(path):
-		return _platform_icon_cache[path]
-
-	if not ResourceLoader.exists(path):
-		return null
-
-	var tex := load(path) as Texture2D
-	if tex:
-		_platform_icon_cache[path] = tex
-	return tex
-
-
-static func _apply_badge_settings(badge: BadgeEffect, badge_type: int, icon_texture: Texture2D, badge_size_setting: float, inner_radius_setting: float, media_container: MediaContainer) -> void:
-	if not badge:
-		return
-
-	var card_width = media_container.size.x
-	var corner_radius_pixels = media_container.get_corner_radius_pixels()
-	var total_inset = media_container.get_total_inset_pixels()
-	var effective_corner_radius = max(0, corner_radius_pixels - total_inset)
-
-	var texture_aspect = 1.0
-	if icon_texture:
-		var tex_size = icon_texture.get_size()
-		texture_aspect = tex_size.x / tex_size.y if tex_size.y > 0 else 1.0
-		if badge_type != 1:
-			texture_aspect = 1.0
-
-	const BADGE_SIZE_RATIO: float = 0.16
-
-	if badge_type == 1:
-		var base_badge_size = BADGE_SIZE_RATIO * card_width
-		var top_bar_max_size = card_width * 0.25
-		var bar_height = min(base_badge_size * badge_size_setting, top_bar_max_size)
-		var top_bar_safe_x = total_inset + effective_corner_radius
-		var top_bar_safe_width = (card_width - total_inset * 2) - (effective_corner_radius * 2)
-		var top_bar_safe_y = total_inset
-		var top_bar_safe_height = bar_height
-
-		badge.set_badge_dimensions(Vector2(card_width, bar_height))
-		badge.set_border_inset_pixels(total_inset)
-		badge.set_safe_zone_top_bar(top_bar_safe_x, top_bar_safe_y, top_bar_safe_width, top_bar_safe_height, false)
-	else:
-		var raw_badge_size = BADGE_SIZE_RATIO * card_width * badge_size_setting
-		var min_badge_size = card_width * 0.15
-		var max_badge_size = card_width * 0.45
-		var target_badge_size = clamp(raw_badge_size, min_badge_size, max_badge_size)
-
-		var badge_width: float
-		var badge_height: float
-		if texture_aspect >= 1.0:
-			badge_width = target_badge_size * texture_aspect
-			badge_height = target_badge_size
-		else:
-			badge_width = target_badge_size
-			badge_height = target_badge_size / texture_aspect
-
-		var corner_midpoint_factor = 1.0 - sqrt(2.0) / 2.0
-		var corner_margin = effective_corner_radius * corner_midpoint_factor
-		var base_min_dim = min(badge_width, badge_height)
-		var base_inner_corner = (base_min_dim * 0.5) * clamp(inner_radius_setting, 0.0, 1.0)
-		var inner_corner_margin = base_inner_corner * corner_midpoint_factor
-		var max_corner_margin = badge_width * 0.8
-		var clamped_corner_margin = min(corner_margin, max_corner_margin)
-
-		var safe_x = total_inset + clamped_corner_margin
-		var safe_y = total_inset + clamped_corner_margin
-		var safe_width = max(badge_width - clamped_corner_margin - inner_corner_margin, 0.0)
-		var safe_height = max(badge_height - clamped_corner_margin - inner_corner_margin, 0.0)
-
-		badge.set_badge_dimensions(Vector2(badge_width, badge_height))
-		badge.set_border_inset_pixels(total_inset)
-		badge.set_safe_zone(safe_x, safe_y, safe_width, safe_height, false)
-
-	badge.set_icon_texture(icon_texture)
-
-
-func _update_platform_badge():
-	if not _media_stack:
-		return
-
-	var normal_badges := _media_stack.get_effects_of_type("badge")
-	var focus_badges: Array[EffectBase] = []
-	if _focus_stack:
-		focus_badges = _focus_stack.get_effects_of_type("badge")
-	if normal_badges.is_empty() and focus_badges.is_empty():
-		return
-
-	if not game:
-		for badge in normal_badges + focus_badges:
-			badge.set_icon_texture(null)
-		return
-
-	var platform_slug = game.platform_slug
-	var icon_texture: Texture2D = null
-
-	var badge_config := {}
-	for effect_data in _media_container.effect_settings:
-		if effect_data is Dictionary and effect_data.get("effect_id") == "badge":
-			badge_config = effect_data
-			break
-
-	var settings = badge_config.get("settings", {})
-	var badge_type = settings.get("badge_type", 0)
-	var badge_size_setting = settings.get("badge_size", 1.0)
-	var inner_radius_setting = settings.get("badge_inner_radius", 0.0)
-
-	if platform_slug:
-		icon_texture = _get_platform_icon_texture(platform_slug, badge_type == 1)
-
-		if not icon_texture and not _platform_icon_missing_warnings.has(platform_slug):
-			# Bound the warning cache so repeated unknown slugs can't grow it forever.
-			if _platform_icon_missing_warnings.size() >= _MAX_PLATFORM_ICON_WARNINGS:
-				_platform_icon_missing_warnings.erase(_platform_icon_missing_warnings.keys()[0])
-			_platform_icon_missing_warnings[platform_slug] = true
-			push_warning("GameCard: No platform icon found for slug '%s' (looked in %s)" % [platform_slug, PLATFORM_ICON_DIR])
-
-	for badge in normal_badges:
-		_apply_badge_settings(badge, badge_type, icon_texture, badge_size_setting, inner_radius_setting, _media_container)
-	for badge in focus_badges:
-		_apply_badge_settings(badge, badge_type, icon_texture, badge_size_setting, inner_radius_setting, _media_container)
+	if _focus_setup_badge == null and is_guided and _focus_stack:
+		_focus_setup_badge = BadgeEffect.new()
+		_focus_setup_badge.initialize(_focus_media_container, {})
+		_focus_setup_badge.set_z_index(SETUP_BADGE_DRAW_INDEX)
+	if _focus_setup_badge:
+		_focus_setup_badge.rebind_media_container(_focus_media_container)
+		if _focus_stack:
+			_focus_setup_badge.set_parent_rid(_focus_stack.get_composition_parent_rid(_focus_stack._stack_canvas_item))
+		_focus_setup_badge.set_offset_rect(Rect2(Vector2.ZERO, _focus_media_container.size))
+		_focus_setup_badge.set_badge_content(text, background, foreground)
+		_focus_setup_badge.set_visible(show_focus)
 
 func _load_cover(high_priority: bool = false) -> void:
 	if _media_loader:
@@ -1349,7 +1254,7 @@ func _on_card_pressed():
 
 	var focus_index = self.get_meta("virtual_index", -1)
 
-	if game.source == "steam":
+	if game.source == "steam" or game.source == "port":
 		if LaunchManager:
 			LaunchManager.launch_game(game, focus_index)
 		return
@@ -1391,7 +1296,11 @@ func _get_show_delete() -> bool:
 
 	var parent = get_parent()
 	while parent:
-		if parent is HomeView or parent is LibraryView:
+		if parent is HomeView:
+			set_meta("_cached_show_delete", true)
+			return true
+		# Collections, platform pins and Ports must never expose RomM delete.
+		if parent is LibraryView and parent.get("library_mode") == "library" and game.source == "romm":
 			set_meta("_cached_show_delete", true)
 			return true
 		parent = parent.get_parent()
@@ -1627,7 +1536,7 @@ func _on_focus_entered():
 	# Build the focus stack lazily the first time this card is focused.
 	if not _focus_stack:
 		_build_focus_stack()
-		_update_platform_badge()
+		_update_setup_badges()
 
 	if SystemManager.audio:
 		SystemManager.audio.play_sfx_modulate("click_02", 0.98, 1.02)
@@ -1679,6 +1588,7 @@ func _on_focus_exited():
 			0.0, 1.0, FOCUS_TWEEN_DURATION
 		)
 	_show_focus_effects(false)
+	_update_setup_badges()
 
 func _update_focus_stack_bounds() -> void:
 	if not _focus_media_container or not _focus_stack:
@@ -1761,9 +1671,9 @@ func _notification(what: int):
 	super._notification(what)
 	if what == NOTIFICATION_RESIZED:
 		pivot_offset = size / 2.0
-		if not _badge_update_pending:
-			_badge_update_pending = true
-			call_deferred("_deferred_update_platform_badge")
+		if not _setup_badge_update_pending:
+			_setup_badge_update_pending = true
+			call_deferred("_deferred_update_setup_badges")
 		# _update_media_panel_size(true) is called by the layout system on resize,
 		# which already refreshes the media stack. Avoid a second deferred refresh
 		# that duplicates the work and can stall the render thread.

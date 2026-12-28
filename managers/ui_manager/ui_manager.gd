@@ -478,9 +478,9 @@ func compute_grid_available_size(grid: VirtualScrollGridContainer, target_view: 
 			current = current.get_parent()
 		target_view = current as Control
 
-	if target_view is CollectionView:
+	if target_view:
 		var title_label: Control = target_view.get_node_or_null("MarginContainer/VBoxContainer/CollectionTitle")
-		if title_label:
+		if title_label and title_label.visible:
 			title_label.size.x = available_width
 			available_height -= title_label.get_combined_minimum_size().y
 
@@ -530,7 +530,7 @@ func get_view(view_name: String) -> View:
 ## Collection_*, Platform_*).
 func _is_grid_view_name(view_name: String) -> bool:
 	return view_name == "Home" or view_name == "Library" or view_name == "Favorites" \
-		or view_name.begins_with("Collection_") or view_name.begins_with("Platform_")
+		or view_name == "Ports" or view_name.begins_with("Collection_") or view_name.begins_with("Platform_")
 
 ## Resolve the VirtualScrollGridContainer inside a view, if present.
 func get_view_grid(target_view: View) -> VirtualScrollGridContainer:

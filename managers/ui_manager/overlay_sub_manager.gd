@@ -594,6 +594,27 @@ func show_game_context_menu(romm_id: int, anchor: Control, show_delete: bool = t
 
 	# Add delete option only if game is downloaded and show_delete is true
 	var game = DataManager.get_game_by_id(romm_id)
+	if game == null:
+		game = LaunchManager.ports.get_game_by_romm_id(romm_id)
+
+	# Native ports get their own install/provision context menu instead of the
+	# RomM delete/download actions (which assume a games-table row).
+	if game and game.source == "port":
+		var port_items: Array[Dictionary] = [
+			{"id": "launch", "text": "Play", "icon": "play"},
+			{"id": "details", "text": "Details", "icon": "information"},
+			{"id": "port_repository", "text": "View Repository", "icon": "open-in-new"},
+			{"id": "port_choose_rom", "text": "Choose ROM…", "icon": "folder-open"},
+			{"id": "port_choose_save_folder", "text": "Choose Save Folder", "icon": "folder-open"},
+			{"id": "port_reinstall", "text": "Install / Update Port", "icon": "download"},
+			{"id": "port_remove_files", "text": "Remove Local Files", "icon": "trash-can"},
+		]
+		if SystemManager.platform.is_windows() or SystemManager.platform.is_linux():
+			port_items.append({"id": "port_open_folder", "text": "Open Port Folder", "icon": "folder-open"})
+		if _game_details_sheet:
+			_game_details_sheet.prepare_for_game(romm_id, game)
+		return show_context_menu(port_items, anchor, {"romm_id": romm_id})
+
 	# Steam games from exported .steam shortcuts have no DB row
 	# (romm_id = -app_id); offer Delete from the manager's own list instead.
 	var is_steam := false
@@ -652,6 +673,8 @@ func show_game_details(romm_id: int) -> void:
 		game = _game_details_sheet.get_prepared_game(romm_id)
 	if not game:
 		game = DataManager.get_game_by_id(romm_id)
+	if not game:
+		game = LaunchManager.ports.get_game_by_romm_id(romm_id)
 	if not game:
 		push_warning("[OverlayManager] Cannot show details - game not found: ", romm_id)
 		return

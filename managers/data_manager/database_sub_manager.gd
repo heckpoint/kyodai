@@ -32,6 +32,12 @@ const _EXPECTED_SCHEMA := {
 		"provider_ids": "TEXT DEFAULT '{}'",
 		"m3u_path": "TEXT DEFAULT ''", "unwrapped": "INTEGER DEFAULT 0",
 		"screenshots": "TEXT DEFAULT '[]'", "manuals": "TEXT DEFAULT '[]'",
+		"sha1_hash": "TEXT DEFAULT ''", "sha256_hash": "TEXT DEFAULT ''", "crc_hash": "TEXT DEFAULT ''",
+	},
+	"rom_hash_index": {
+		"romm_id": "INTEGER NOT NULL", "sha1": "TEXT NOT NULL",
+		"sha256": "TEXT NOT NULL DEFAULT ''", "crc32": "TEXT NOT NULL DEFAULT ''", "size": "INTEGER NOT NULL DEFAULT 0",
+		"source_name": "TEXT NOT NULL DEFAULT ''", "member_name": "TEXT NOT NULL DEFAULT ''",
 	},
 	"platforms": {
 		"id": "TEXT PRIMARY KEY", "romm_id": "INTEGER UNIQUE NOT NULL", "name": "TEXT NOT NULL",
@@ -190,6 +196,58 @@ func query_bool_unlocked(query: String, bindings: Array = []) -> bool:
 	return success
 
 
+func _configure_connection_unlocked() -> void:
+	# WAL keeps readers from blocking the single writer. The timeout makes lock
+	# acquisition wait instead of immediately failing a multi-second sync batch.
+	query_bool_unlocked("PRAGMA busy_timeout=15000")
+	query_bool_unlocked("PRAGMA journal_mode=WAL")
+	query_bool_unlocked("PRAGMA synchronous=NORMAL")
+
+
+func begin_write_transaction_unlocked() -> bool:
+	if query_bool_unlocked("BEGIN IMMEDIATE TRANSACTION"):
+		return true
+	# A previous failed COMMIT can leave this shared connection inside a
+	# transaction. Roll it back and retry once before rebuilding the connection.
+	push_warning("[DatabaseManager] Write transaction begin failed; attempting rollback recovery")
+	query_bool_unlocked("ROLLBACK")
+	if query_bool_unlocked("BEGIN IMMEDIATE TRANSACTION"):
+		return true
+	if not _reopen_connection_unlocked():
+		return false
+	return query_bool_unlocked("BEGIN IMMEDIATE TRANSACTION")
+
+
+func finish_write_transaction_unlocked(commit: bool) -> bool:
+	if query_bool_unlocked("COMMIT" if commit else "ROLLBACK"):
+		return true
+	push_error("[DatabaseManager] Transaction %s failed; forcing rollback recovery" % ("commit" if commit else "rollback"))
+	if commit and query_bool_unlocked("ROLLBACK"):
+		return false
+	# Closing is the final guaranteed way to clear a wedged transaction on the
+	# shared GDSQLite connection. Every caller holds _db_mutex, so no other DB
+	# worker can use the connection while it is replaced.
+	_reopen_connection_unlocked()
+	return false
+
+
+func _reopen_connection_unlocked() -> bool:
+	if _db:
+		_db.close_db()
+	_is_db_ready = false
+	_db = SQLite.new()
+	_db.path = DB_PATH
+	_db.verbosity_level = SQLite.QUIET if not _verbose_sql else SQLite.VERBOSE
+	if not _db.open_db():
+		_db_init_failed = true
+		return false
+	_configure_connection_unlocked()
+	_is_db_ready = true
+	_db_init_failed = false
+	invalidate_downloaded_games_count_cache()
+	return true
+
+
 ## Opens the database and creates tables. Runs on the DB worker thread (queued
 ## by DataManager._ready); returns true on success. Signal emission and UI
 ## notifications happen in the main-thread callback, not here.
@@ -203,11 +261,15 @@ func initialize_database() -> bool:
 	_db.verbosity_level = SQLite.QUIET if not _verbose_sql else SQLite.VERBOSE
 
 	if _db.open_db():
+		_configure_connection_unlocked()
 		_create_tables()
 		_is_db_ready = true
 		# Repair schema drift from older app versions immediately; waiting for
 		# a full sync leaves every statement touching new columns broken.
 		ensure_schema_alignment()
+		# This index depends on a column that older installations may have just
+		# gained through schema alignment, so create it only after that repair.
+		query_bool("CREATE INDEX IF NOT EXISTS idx_rom_hash_sha256 ON rom_hash_index(sha256)")
 		return true
 
 	push_error("[DatabaseManager] Failed to open database at " + DB_PATH)
@@ -262,7 +324,10 @@ func _create_tables():
 		m3u_path TEXT DEFAULT '',
 		unwrapped INTEGER DEFAULT 0,
 		screenshots TEXT DEFAULT '[]',
-		manuals TEXT DEFAULT '[]'
+		manuals TEXT DEFAULT '[]',
+		sha1_hash TEXT DEFAULT '',
+		sha256_hash TEXT DEFAULT '',
+		crc_hash TEXT DEFAULT ''
 	)
 	""")
 
@@ -283,6 +348,24 @@ func _create_tables():
 	query_bool("CREATE INDEX IF NOT EXISTS idx_games_title ON games(title)")
 	query_bool("CREATE INDEX IF NOT EXISTS idx_games_cover_group ON games(cover_group_id)")
 	query_bool("CREATE INDEX IF NOT EXISTS idx_games_last_played ON games(last_played)")
+
+	# ROM content hashes used by native-port compatibility matching. One row
+	# per hashed artifact (top-level file + archive members + multi-file parts),
+	# so a recomp's required dump can be found whether the ROM is loose, zipped,
+	# multi-disc, or split across several files.
+	query_bool("""
+		CREATE TABLE IF NOT EXISTS rom_hash_index (
+			romm_id INTEGER NOT NULL,
+			sha1 TEXT NOT NULL,
+			sha256 TEXT NOT NULL DEFAULT '',
+			crc32 TEXT NOT NULL DEFAULT '',
+			size INTEGER NOT NULL DEFAULT 0,
+			source_name TEXT NOT NULL DEFAULT '',
+			member_name TEXT NOT NULL DEFAULT ''
+		)
+	""")
+	query_bool("CREATE INDEX IF NOT EXISTS idx_rom_hash_sha1 ON rom_hash_index(sha1)")
+	query_bool("CREATE INDEX IF NOT EXISTS idx_rom_hash_crc_size ON rom_hash_index(crc32, size)")
 
 	# Normalized filter values derived from IGDB metadata (genres, game modes,
 	# age ratings) so library filtering uses indexed lookups instead of JSON scans.
@@ -612,8 +695,287 @@ const FILTER_FLAG_COLUMNS := {
 	"Hidden": "hidden",
 }
 
-## Rebuild the normalized filter rows for a game from its genres + IGDB blob.
-## Caller must already hold the DB lock (used inside sync transactions).
+func _clean_rom_hash(value: Variant) -> String:
+	if value == null:
+		return ""
+	var hash := str(value).to_lower()
+	return "" if hash in ["null", "<null>", "none"] else hash
+
+
+## Replace all content-hash artifacts for one game. Caller must already hold
+## the DB lock (used inside sync transactions).
+func replace_rom_hashes_unlocked(game: GameResource) -> void:
+	replace_rom_hashes_batch_unlocked([game] as Array[GameResource])
+
+
+## Set-based replacement for a page of games. This avoids preparing one DELETE
+## and one INSERT per artifact: duplicate entries are removed, IDs are deleted
+## in chunks, and 100 artifacts are inserted per statement. Caller holds the
+## lock and an open transaction, so false causes the caller to roll back.
+func replace_rom_hashes_batch_unlocked(games: Array[GameResource]) -> bool:
+	var romm_ids: Array[int] = []
+	var rows: Array[Dictionary] = []
+	var seen := {}
+	for game in games:
+		if game == null or game.romm_id <= 0:
+			continue
+		if not romm_ids.has(game.romm_id):
+			romm_ids.append(game.romm_id)
+		var entries := game.rom_hash_entries.duplicate(true)
+		# Hydrated resources do not carry server archive details. Preserve the
+		# top-level hashes if they are all that is available for this game.
+		if entries.is_empty() and (game.sha1_hash != "" or game.sha256_hash != "" or game.crc_hash != ""):
+			entries.append({"sha1": game.sha1_hash, "sha256": game.sha256_hash, "crc32": game.crc_hash, "size": game.file_size, "source_name": game.file_name, "member_name": ""})
+		for entry in entries:
+			var sha1 := _clean_rom_hash(entry.get("sha1", ""))
+			var sha256 := _clean_rom_hash(entry.get("sha256", ""))
+			var crc32 := _clean_rom_hash(entry.get("crc32", ""))
+			if sha1 == "" and sha256 == "" and crc32 == "":
+				continue
+			var raw_size = entry.get("size", 0)
+			var size := int(raw_size) if raw_size != null else 0
+			var raw_source = entry.get("source_name", game.file_name)
+			var source_name := game.file_name if raw_source == null or str(raw_source) == "" else str(raw_source)
+			var raw_member = entry.get("member_name", "")
+			var member_name := "" if raw_member == null else str(raw_member)
+			var key := "%d\u001f%s\u001f%s\u001f%s\u001f%s\u001f%s\u001f%d" % [game.romm_id, sha1, sha256, crc32, source_name, member_name, size]
+			if seen.has(key):
+				continue
+			seen[key] = true
+			rows.append({"romm_id": game.romm_id, "sha1": sha1, "sha256": sha256, "crc32": crc32, "size": size, "source_name": source_name, "member_name": member_name})
+	for i in range(0, romm_ids.size(), 400):
+		var chunk := romm_ids.slice(i, mini(i + 400, romm_ids.size()))
+		var placeholders := ", ".join(chunk.map(func(_id): return "?"))
+		if not query_bool_unlocked("DELETE FROM rom_hash_index WHERE romm_id IN (%s)" % placeholders, chunk):
+			return false
+	for i in range(0, rows.size(), 100):
+		var chunk := rows.slice(i, mini(i + 100, rows.size()))
+		var placeholders: Array[String] = []
+		var bindings: Array = []
+		for row in chunk:
+			placeholders.append("(?, ?, ?, ?, ?, ?, ?)")
+			bindings.append_array([row.romm_id, row.sha1, row.sha256, row.crc32, row.size, row.source_name, row.member_name])
+		var query := "INSERT INTO rom_hash_index (romm_id, sha1, sha256, crc32, size, source_name, member_name) VALUES " + ", ".join(placeholders)
+		if not query_bool_unlocked(query, bindings):
+			return false
+	return true
+
+
+## Fast lookup index for port ROM compatibility. Built on demand on the DB
+## worker thread (small dictionary payload compared to hydrating GameResources).
+## Returns {igdb_platform, igdb_only, title_platform, title_only, sha1, sha256, crc} where:
+## - igdb_platform[igdb_id][platform_slug] = [romm_id, ...]
+## - igdb_only[igdb_id] = [romm_id, ...]
+## - title_platform[platform_slug][title_lowercase] = [romm_id, ...]
+## - title_only[title_lowercase] = [romm_id, ...]
+## - sha1/sha256[hash_hex_lowercase] = [romm_id, ...]
+## - crc[crc32_hex_lowercase] = [{romm_id, size}, ...]
+func get_library_port_index() -> Dictionary:
+	var index := {"igdb_platform": {}, "igdb_only": {}, "title_platform": {}, "title_only": {}, "sha1": {}, "sha256": {}, "crc": {}}
+	if not _is_db_ready:
+		return index
+	var rows = query_array(
+		"SELECT romm_id, title, igdb_id, platform_slug, file_size, sha1_hash, sha256_hash, crc_hash FROM games WHERE igdb_id > 0 OR sha1_hash != '' OR sha256_hash != '' OR crc_hash != ''"
+	)
+	for row in rows:
+		var romm_id := int(row.get("romm_id", 0))
+		if romm_id <= 0:
+			continue
+		var igdb_id := int(row.get("igdb_id", 0))
+		if igdb_id > 0:
+			var slug := str(row.get("platform_slug", ""))
+			if not index.igdb_platform.has(igdb_id):
+				index.igdb_platform[igdb_id] = {}
+			if not index.igdb_platform[igdb_id].has(slug):
+				index.igdb_platform[igdb_id][slug] = []
+			index.igdb_platform[igdb_id][slug].append(romm_id)
+			if not index.igdb_only.has(igdb_id):
+				index.igdb_only[igdb_id] = []
+			index.igdb_only[igdb_id].append(romm_id)
+		var title_key := str(row.get("title", "")).to_lower().strip_edges()
+		if title_key != "":
+			var slug := str(row.get("platform_slug", ""))
+			if not index.title_platform.has(slug):
+				index.title_platform[slug] = {}
+			if not index.title_platform[slug].has(title_key):
+				index.title_platform[slug][title_key] = []
+			index.title_platform[slug][title_key].append(romm_id)
+			if not index.title_only.has(title_key):
+				index.title_only[title_key] = []
+			index.title_only[title_key].append(romm_id)
+		var sha1 := str(row.get("sha1_hash", "")).to_lower()
+		if sha1 != "":
+			if not index.sha1.has(sha1):
+				index.sha1[sha1] = []
+			index.sha1[sha1].append(romm_id)
+		var sha256 := str(row.get("sha256_hash", "")).to_lower()
+		if sha256 != "":
+			if not index.sha256.has(sha256):
+				index.sha256[sha256] = []
+			index.sha256[sha256].append(romm_id)
+		var crc := str(row.get("crc_hash", "")).to_lower()
+		if crc != "":
+			if not index.crc.has(crc):
+				index.crc[crc] = []
+			index.crc[crc].append({"romm_id": romm_id, "size": int(row.get("file_size", 0))})
+	# Archive member / multi-file hashes supplement (or stand in for) the
+	# top-level RomM hash so zipped and multi-disc dumps also match.
+	var members = query_array("SELECT romm_id, sha1, sha256, crc32, size FROM rom_hash_index")
+	for row in members:
+		var romm_id := int(row.get("romm_id", 0))
+		if romm_id <= 0:
+			continue
+		var sha1 := str(row.get("sha1", "")).to_lower()
+		if sha1 != "":
+			if not index.sha1.has(sha1):
+				index.sha1[sha1] = []
+			if romm_id not in index.sha1[sha1]:
+				index.sha1[sha1].append(romm_id)
+		var sha256 := str(row.get("sha256", "")).to_lower()
+		if sha256 != "":
+			if not index.sha256.has(sha256):
+				index.sha256[sha256] = []
+			if romm_id not in index.sha256[sha256]:
+				index.sha256[sha256].append(romm_id)
+		var crc := str(row.get("crc32", "")).to_lower()
+		if crc != "":
+			if not index.crc.has(crc):
+				index.crc[crc] = []
+			var size := int(row.get("size", 0))
+			var seen := false
+			for entry in index.crc[crc]:
+				if int(entry.get("romm_id", 0)) == romm_id and int(entry.get("size", 0)) == size:
+					seen = true
+					break
+			if not seen:
+				index.crc[crc].append({"romm_id": romm_id, "size": size})
+	return index
+
+
+## Hash-candidate rows for port provisioning: every library ROM whose stored
+## SHA-1, SHA-256, or CRC32 matches one of the supplied hash lists (chunked IN
+## lookups on both the top-level columns and the archive-member side table).
+func get_romm_rows_for_hashes(sha1_values: Array = [], crc_values: Array = [], sha256_values: Array = []) -> Array[Dictionary]:
+	var rows: Array[Dictionary] = []
+	if not _is_db_ready:
+		return rows
+	var sha_clean: Array = []
+	for h in sha1_values:
+		var v := str(h).to_lower()
+		if v != "" and not sha_clean.has(v):
+			sha_clean.append(v)
+	var sha256_clean: Array = []
+	for h in sha256_values:
+		var v := str(h).to_lower()
+		if v != "" and not sha256_clean.has(v):
+			sha256_clean.append(v)
+	var crc_clean: Array = []
+	for h in crc_values:
+		var v := str(h).to_lower()
+		if v != "" and not crc_clean.has(v):
+			crc_clean.append(v)
+	for i in range(0, sha_clean.size(), 450):
+		var chunk := sha_clean.slice(i, mini(i + 450, sha_clean.size()))
+		var placeholders := ", ".join(chunk.map(func(_h): return "?"))
+		var bindings := chunk.duplicate()
+		rows.append_array(query_array(
+			"SELECT romm_id, sha1_hash, sha256_hash, crc_hash, file_size, file_name AS source_name, '' AS member_name FROM games WHERE sha1_hash IN (%s)" % placeholders,
+			bindings
+		))
+		rows.append_array(query_array(
+			"SELECT romm_id, sha1, sha256, crc32, size, source_name, member_name FROM rom_hash_index WHERE sha1 IN (%s)" % placeholders,
+			bindings
+		))
+	for i in range(0, sha256_clean.size(), 450):
+		var chunk := sha256_clean.slice(i, mini(i + 450, sha256_clean.size()))
+		var placeholders := ", ".join(chunk.map(func(_h): return "?"))
+		var bindings := chunk.duplicate()
+		rows.append_array(query_array(
+			"SELECT romm_id, sha1_hash, sha256_hash, crc_hash, file_size, file_name AS source_name, '' AS member_name FROM games WHERE sha256_hash IN (%s)" % placeholders,
+			bindings
+		))
+		rows.append_array(query_array(
+			"SELECT romm_id, sha1, sha256, crc32, size, source_name, member_name FROM rom_hash_index WHERE sha256 IN (%s)" % placeholders,
+			bindings
+		))
+	for i in range(0, crc_clean.size(), 450):
+		var chunk := crc_clean.slice(i, mini(i + 450, crc_clean.size()))
+		var placeholders := ", ".join(chunk.map(func(_h): return "?"))
+		var bindings := chunk.duplicate()
+		rows.append_array(query_array(
+			"SELECT romm_id, sha1_hash, sha256_hash, crc_hash, file_size, file_name AS source_name, '' AS member_name FROM games WHERE crc_hash IN (%s)" % placeholders,
+			bindings
+		))
+		rows.append_array(query_array(
+			"SELECT romm_id, sha1, sha256, crc32, size, source_name, member_name FROM rom_hash_index WHERE crc32 IN (%s)" % placeholders,
+			bindings
+		))
+	return rows
+
+
+## IGDB+platform-scoped ROM candidates (used for extension-only port inputs and
+## for borrowing RomM metadata for a port's details sheet).
+func get_romm_ids_for_igdb_platform(igdb_id: int, platform_slug: String = "") -> Array[int]:
+	var ids: Array[int] = []
+	if not _is_db_ready or igdb_id <= 0:
+		return ids
+	var rows: Array
+	if platform_slug == "":
+		rows = query_array("SELECT romm_id FROM games WHERE igdb_id = ?", [igdb_id])
+	else:
+		rows = query_array("SELECT romm_id FROM games WHERE igdb_id = ? AND platform_slug = ?", [igdb_id, platform_slug])
+	for row in rows:
+		var id := int(row.get("romm_id", 0))
+		if id > 0 and not ids.has(id):
+			ids.append(id)
+	return ids
+
+
+## Exact-title/platform fallback for source catalogs that do not expose numeric
+## IGDB IDs. Hash contracts still take precedence; this is only game identity.
+func get_romm_ids_for_title_platform(game_title: String, platform_slug: String = "") -> Array[int]:
+	var ids: Array[int] = []
+	var title_key := game_title.to_lower().strip_edges()
+	if not _is_db_ready or title_key == "":
+		return ids
+	var rows: Array
+	if platform_slug == "":
+		rows = query_array("SELECT romm_id FROM games WHERE lower(title) = ?", [title_key])
+	else:
+		rows = query_array("SELECT romm_id FROM games WHERE lower(title) = ? AND platform_slug = ?", [title_key, platform_slug])
+	for row in rows:
+		var id := int(row.get("romm_id", 0))
+		if id > 0 and not ids.has(id):
+			ids.append(id)
+	return ids
+
+
+## Filter options restricted to a subset of ROM ids (genre/game_mode/esrb/pegi
+## from game_filter_values, play states from live columns). Values map to the
+## same kind keys the library filter sheet already understands.
+func get_filter_options_for_romm_ids(romm_ids: Array) -> Dictionary:
+	var options: Dictionary = {}
+	for kind in FILTER_KINDS:
+		options[kind] = []
+	if not _is_db_ready or romm_ids.is_empty():
+		return get_filter_options()
+	var placeholders := ", ".join(romm_ids.map(func(_id): return "?"))
+	for row in query_array(
+		"SELECT DISTINCT kind, value FROM game_filter_values WHERE game_id IN (%s) AND kind != 'company' ORDER BY value ASC" % placeholders,
+		romm_ids
+	):
+		var kind := str(row.get("kind", ""))
+		if options.has(kind):
+			options[kind].append(str(row.get("value", "")))
+	options["flag"] = FILTER_FLAG_COLUMNS.keys()
+	for row in query_array(
+		"SELECT DISTINCT status FROM games WHERE status != '' AND romm_id IN (%s) ORDER BY status ASC" % placeholders,
+		romm_ids
+	):
+		options["status"].append(str(row.get("status", "")))
+	return options
+
+
 func replace_game_filter_values_unlocked(game: GameResource) -> void:
 	query_bool_unlocked("DELETE FROM game_filter_values WHERE game_id = ?", [game.romm_id])
 	var insert_sql := "INSERT OR IGNORE INTO game_filter_values (game_id, kind, value) VALUES (?, ?, ?)"
@@ -919,6 +1281,11 @@ func _row_to_game(row: Dictionary) -> GameResource:
 	# Restore m3u playlist path
 	game.m3u_path = row.get("m3u_path", "")
 
+	# Restore ROM content hashes (may be absent on rows not yet refreshed by sync).
+	game.sha1_hash = str(row.get("sha1_hash", ""))
+	game.sha256_hash = str(row.get("sha256_hash", ""))
+	game.crc_hash = str(row.get("crc_hash", ""))
+
 	return game
 
 
@@ -1135,7 +1502,7 @@ func _scan_and_update_downloaded_games(root_folder: String) -> int:
 	# Transactional update of all changed rows, then rebuild group caches.
 	var updated_count := 0
 	lock()
-	var tx_ok = query_bool_unlocked("BEGIN IMMEDIATE TRANSACTION")
+	var tx_ok = begin_write_transaction_unlocked()
 	if tx_ok:
 		for romm_id in matched.keys():
 			var row: Dictionary = row_by_id[romm_id]
@@ -1176,9 +1543,9 @@ func _scan_and_update_downloaded_games(root_folder: String) -> int:
 				done_groups[group_key] = true
 				refresh_group_download_cache_unlocked(member_ids)
 	if tx_ok:
-		query_bool_unlocked("COMMIT")
+		finish_write_transaction_unlocked(true)
 	else:
-		query_bool_unlocked("ROLLBACK")
+		finish_write_transaction_unlocked(false)
 		updated_count = 0
 	unlock()
 	return updated_count
@@ -1303,6 +1670,7 @@ func remove_platform_games(platform_slug: String, callback: Callable = Callable(
 			# Delete games from database and get the count
 			var count_before = query_result.size()
 			query_bool_unlocked("DELETE FROM game_filter_values WHERE game_id IN (SELECT romm_id FROM games WHERE platform_slug = ?)", [platform_slug])
+			query_bool_unlocked("DELETE FROM rom_hash_index WHERE romm_id IN (SELECT romm_id FROM games WHERE platform_slug = ?)", [platform_slug])
 			var success = query_bool_unlocked("DELETE FROM games WHERE platform_slug = ?", [platform_slug])
 
 			unlock()
@@ -1388,7 +1756,10 @@ func update_game(game: GameResource, callback: Callable = Callable()) -> bool:
 	igdb_id = ?,
 	m3u_path = ?,
 	screenshots = ?,
-	manuals = ?
+	manuals = ?,
+	sha1_hash = ?,
+	sha256_hash = ?,
+	crc_hash = ?
 WHERE romm_id = ?
 """
 			var bindings = [
@@ -1426,6 +1797,9 @@ WHERE romm_id = ?
 	game.m3u_path,
 	JSON.stringify(Array(game.screenshot_urls)),
 	JSON.stringify(game.manual_entries),
+	game.sha1_hash,
+	game.sha256_hash,
+	game.crc_hash,
 	game.romm_id
 ]
 			var success = query_bool_unlocked(query, bindings)
@@ -1457,7 +1831,7 @@ func update_cover_palettes(palettes: Array, callback: Callable = Callable()) -> 
 	MemorySubManager.queue_db_task(
 		func():
 			lock()
-			var success := query_bool_unlocked("BEGIN TRANSACTION")
+			var success := begin_write_transaction_unlocked()
 			for palette in palettes:
 				if not success:
 					break
@@ -1473,9 +1847,9 @@ func update_cover_palettes(palettes: Array, callback: Callable = Callable()) -> 
 					]
 				)
 			if success:
-				success = query_bool_unlocked("COMMIT")
+				success = finish_write_transaction_unlocked(true)
 			else:
-				query_bool_unlocked("ROLLBACK")
+				finish_write_transaction_unlocked(false)
 			unlock()
 			return success,
 		func(success):
@@ -2170,6 +2544,26 @@ func search_games_paginated(query: String, offset: int, limit: int, filters: Dic
 		games.append(_row_to_game(row))
 
 	return games
+
+
+## Return the subset of the given romm_ids that satisfies the same SQL filter
+## clause used by the Library grid. Lets Ports evaluate IGDB metadata filters
+## against matched RomM rows with semantics identical to Library, including
+## ESRB/PEGI, play states, and release_week date-cohort matching.
+func get_romm_ids_matching_filters(romm_ids: Array, filters: Dictionary = {}) -> Array[int]:
+	var ids: Array[int] = []
+	if not _is_db_ready or romm_ids.is_empty():
+		return ids
+	var placeholders := ", ".join(romm_ids.map(func(_id): return "?"))
+	var filter_parts: Array = _get_filter_clause(filters)
+	var sql := "SELECT romm_id FROM games WHERE romm_id IN (%s)%s" % [placeholders, filter_parts[0]]
+	var bindings := romm_ids.duplicate()
+	bindings.append_array(filter_parts[1])
+	for row in query_array(sql, bindings):
+		var id := int(row.get("romm_id", 0))
+		if id > 0 and not ids.has(id):
+			ids.append(id)
+	return ids
 
 
 func get_search_results_count(query: String, filters: Dictionary = {}) -> int:

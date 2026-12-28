@@ -17,6 +17,7 @@ const SteamManager := preload("res://managers/launch_manager/steam_sub_manager.g
 const M3UManager := preload("res://managers/launch_manager/m3u_sub_manager.gd")
 const UpdateManager := preload("res://managers/launch_manager/update_sub_manager.gd")
 const AndroidTaskManager := preload("res://managers/launch_manager/android_task_sub_manager.gd")
+const PortManager := preload("res://managers/launch_manager/port_sub_manager.gd")
 
 # Pending-launch orchestration state
 var _pending_launches: Dictionary = {}  # emulator_id -> Array of {game, callback}
@@ -73,6 +74,7 @@ signal emulator_extraction_completed(emulator_id: String, success: bool)
 signal firmware_download_completed(platform_slug: String, success: bool)
 signal core_download_completed(platform_slug: String, core_id: String, success: bool)
 signal steam_games_updated()
+signal port_catalog_updated()
 
 @onready var registry: RegistryManager = $RegistrySubManager
 @onready var emulator: EmulatorManager = $EmulatorSubManager
@@ -87,6 +89,7 @@ signal steam_games_updated()
 @onready var android_tasks: AndroidTaskManager = $AndroidTaskSubManager
 var shuffler: ShufflerManager
 var steam: SteamManager
+var ports: PortSubManager
 
 # Shuffler uses different default emulators than the standard launcher for these platforms.
 const SHUFFLER_DEFAULT_EMULATORS: Dictionary = {
@@ -119,6 +122,10 @@ func _ready():
 	# Forward CoreManager signal so UI only needs to listen to LaunchManager.
 	core.core_download_completed.connect(_on_core_download_completed)
 	
+	ports = PortManager.new()
+	add_child(ports)
+	ports.catalog_updated.connect(func(): port_catalog_updated.emit())
+
 	# Forward SteamManager games list signal.
 	steam.games_updated.connect(steam_games_updated.emit)
 	
@@ -233,6 +240,8 @@ func launch_emulator_standalone(emulator_id: String) -> bool:
 	return pid > 0
 
 func _get_emulator_directory(emulator_id: String) -> String:
+	if emulator_id.begins_with("port_") and ports:
+		return ports.get_port_install_dir(emulator_id.trim_prefix("port_"))
 	return registry._get_emulator_directory(emulator_id)
 
 func get_core_for_platform(emulator_id: String, platform_slug: String, core_id: String = "") -> String:
@@ -693,6 +702,10 @@ func launch_game(game: GameResource, focus_index: int = -1) -> void:
 		_launch_steam_game(game, focus_index)
 		return
 
+	if game.source == "port":
+		_launch_port_game(game, focus_index)
+		return
+
 	# Emit signal immediately so focus can be saved before any suspension happens
 	print("[LaunchManager] Emitting game_launch_initiated signal")
 	game_launch_initiated.emit(game, focus_index)
@@ -715,6 +728,41 @@ func launch_game(game: GameResource, focus_index: int = -1) -> void:
 
 	# Single ordered flow: emulator -> firmware -> prep -> saves -> launch
 	_launch_with_emulator_check(game)
+
+## Native ports own their binary/ROM setup flow. Always release the generic
+## in-flight guard when that flow finishes, including download, verification,
+## extraction, and provisioning failures that happen before a process exists.
+func _launch_port_game(game: GameResource, focus_index: int) -> void:
+	var success := await ports.launch_game(game, focus_index)
+	if not success:
+		_abort_launch_overlay()
+	_end_launch(game.romm_id)
+
+
+## Called by PortSubManager only after binary installation, ROM verification,
+## and any prepare steps succeed. This keeps long setup failures out of the
+## transition overlay while preserving the normal external-launch lifecycle.
+func prepare_port_launch(game: GameResource, focus_index: int) -> bool:
+	game_launch_initiated.emit(game, focus_index)
+	if SystemManager.audio:
+		SystemManager.audio.play_sfx("affirm_00")
+	if LaunchTransitionOverlay.is_transition_active:
+		var overlay_nodes = get_tree().get_nodes_in_group("launch_transition_overlay")
+		if overlay_nodes.size() > 0:
+			var overlay = overlay_nodes[0] as LaunchTransitionOverlay
+			if overlay and not overlay.is_phase1_complete():
+				await overlay.phase1_completed
+		else:
+			await get_tree().create_timer(0.5).timeout
+	if not await _finish_cold_launch_overlay():
+		_abort_launch_overlay()
+		if launch_failed_hook.is_valid():
+			launch_failed_hook.call()
+		return false
+	if pre_launch_hook.is_valid():
+		await pre_launch_hook.call(game)
+	return true
+
 
 ## Launch a Steam game via intent through an installed frontend (GameNative/DroidDeck)
 func _launch_steam_game(game: GameResource, focus_index: int = -1) -> void:
@@ -1216,6 +1264,11 @@ func _update_last_played(game: GameResource) -> void:
 	# Steam games are not stored in the database, so persist in settings instead.
 	if game.source == "steam":
 		steam.update_last_played(game.steam_app_id, timestamp)
+		game_launched.emit(game)
+		return
+	# Native ports are local-only too: persist playtime/last_played in port_states.
+	if game.source == "port":
+		ports.update_last_played(game)
 		game_launched.emit(game)
 		return
 	
