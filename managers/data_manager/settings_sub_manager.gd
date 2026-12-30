@@ -337,7 +337,6 @@ const BUILTIN_PRESET_FILES: Array[String] = [
 	"Horizon.tres",
 	"LiveArea.tres",
 	"NSO.tres",
-	"Physical.tres",
 	"SteamOS.tres",
 	"XMB.tres",
 ]

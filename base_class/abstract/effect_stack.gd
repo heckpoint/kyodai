@@ -20,7 +20,6 @@ var _compositor_host: CanvasItem = null
 
 var _base_layer: Dictionary = {}
 var _layers: Array[Dictionary] = []
-var _game_context: GameResource = null
 
 const EFFECT_REGISTRY: Dictionary = {
 	"base": "res://effects/shared/base_card_effect.gd",
@@ -33,7 +32,7 @@ const EFFECT_REGISTRY: Dictionary = {
 	"distort": "res://effects/shared/distort_effect.gd",
 	"transform": "res://effects/shared/transform_effect.gd",
 	"gradient_overlay": "res://effects/shared/gradient_overlay_effect.gd",
-	"physical_case": "res://effects/shared/physical_case_effect.gd",
+	"case_wrap": "res://effects/shared/case_wrap_effect.gd",
 	"hsl": "res://effects/shared/hsl_effect.gd",
 	"blur": "res://effects/shared/blur_effect.gd",
 	"shine": "res://effects/shared/shine_effect.gd",
@@ -108,10 +107,7 @@ func has_multiple_interior_layers() -> bool:
 	return count > 1
 
 func _is_exterior(effect: EffectBase) -> bool:
-	# physical_case renders its own projected silhouette + floor shadow outside
-	# card_size, so it must parent to _stack_canvas_item (outside EffectCompositor's
-	# rounded-rect CanvasGroup mask) and not count toward interior group clipping.
-	return effect.effect_id in ["glow", "drop_shadow", "physical_case"]
+	return effect.effect_id in ["glow", "drop_shadow"]
 
 func _is_media_transformable(effect: EffectBase) -> bool:
 	# Only source-image processors participate. Glass, strokes, badges, glows,
@@ -164,36 +160,6 @@ func set_game_texture(texture: Texture2D) -> void:
 func set_loading(value: bool) -> void:
 	if media_container:
 		media_container.loading_active = value
-
-## Supplies per-game context (platform slug, cover palette, title) to effects
-## that opt in via EffectBase.set_game_context, and keeps the automatic base
-## layer hidden whenever a visible replacement layer draws the cover itself.
-func set_game_context(game: GameResource) -> void:
-	_game_context = game
-	for layer in _layers:
-		var effect: EffectBase = layer.get("effect")
-		if effect:
-			effect.set_game_context(game)
-	if _sync_base_replacement():
-		force_refresh()
-
-func _sync_base_replacement() -> bool:
-	if _base_layer.is_empty():
-		return false
-	var base_effect: EffectBase = _base_layer.get("effect")
-	if base_effect == null or not is_instance_valid(base_effect):
-		return false
-	var has_replacement := false
-	for layer in _layers:
-		var effect: EffectBase = layer.get("effect")
-		if effect and effect.is_visible() and not effect.is_geometry_only() and effect.replaces_base_media():
-			has_replacement = true
-			break
-	var should_show_base := not has_replacement
-	if base_effect.is_visible() != should_show_base:
-		base_effect.set_visible(should_show_base)
-		return true
-	return false
 
 func _ensure_base_layer() -> void:
 	if not _base_layer.is_empty():
@@ -264,7 +230,6 @@ func _reconcile_layers() -> void:
 			effect.media_container = media_container
 			effect.target_layer_id = config.get("target_layer_id", "")
 			effect.update_settings(config.get("settings", {}))
-		effect.set_game_context(_game_context)
 		effect.set_visible(true)
 		effect.set_z_index(next_layers.size() + 1)
 		layer["layer_id"] = layer_id
@@ -276,7 +241,6 @@ func _reconcile_layers() -> void:
 		if is_instance_valid(effect):
 			effect.free_rid()
 	_layers = next_layers
-	_sync_base_replacement()
 	force_refresh()
 
 func update_draw_rects() -> void:

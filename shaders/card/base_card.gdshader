@@ -23,7 +23,7 @@ void fragment() {
 	aa_width = max(aa_width, 0.5);
 	
 	// The media area is inset by the total of border + glass insets (uniform)
-	// plus asymmetric top/left insets.
+	// plus case wrap insets (top/left only, asymmetric).
 	vec2 inner_size = card_size - vec2(total_inset_pixels * 2.0 + wrap_inset_left_pixels, total_inset_pixels * 2.0 + wrap_inset_top_pixels);
 	vec2 inner_offset = vec2(total_inset_pixels + wrap_inset_left_pixels, total_inset_pixels + wrap_inset_top_pixels);
 	bool has_insets = total_inset_pixels > 0.0 || wrap_inset_top_pixels > 0.0 || wrap_inset_left_pixels > 0.0;
@@ -55,8 +55,9 @@ void fragment() {
 	// Calculate the inner edge (media area after border + glass insets)
 	float inner_radius_pixels = max(0.0, corner_radius_pixels - total_inset_pixels);
 
-	// Corners touched by asymmetric top/left insets go square (straight inset
-	// edges); untouched corners keep the concentric inner radius.
+	// Corners made interior by a case wrap inset go square: the banner's bottom
+	// edge and spine's right edge are hard straight lines. Untouched corners
+	// keep the concentric inner radius.
 	bool wrap_top = wrap_inset_top_pixels > 0.0;
 	bool wrap_left = wrap_inset_left_pixels > 0.0;
 	vec4 inner_radii = vec4(
