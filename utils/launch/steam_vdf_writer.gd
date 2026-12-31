@@ -471,7 +471,16 @@ static func _add_with_launch_options(game: GameResource, launch_options: String,
 	# The shortcut targets Kyodai itself in headless companion mode: the
 	# subprocess performs pre/post-launch save sync around the game/port, so
 	# Steam launches keep save sync. See HeadlessLaunchRunner.
-	var kyodai_exe: String = SystemManager.filesystem.resolve_native_path(OS.get_executable_path())
+	# Under a FUSE-mounted AppImage, OS.get_executable_path() returns the
+	# transient mount path (/tmp/.mount_.../usr/bin/Kyodai.x86_64) which vanishes
+	# once the AppImage exits. AppImage sets APPIMAGE to the persistent .AppImage
+	# file — use it so Steam shortcuts and StartDir stay valid after exit.
+	var exe_raw: String = OS.get_executable_path()
+	if SystemManager.platform.is_linux():
+		var appimage_path := OS.get_environment("APPIMAGE")
+		if appimage_path != "" and FSM.file_exists(appimage_path):
+			exe_raw = appimage_path
+	var kyodai_exe: String = SystemManager.filesystem.resolve_native_path(exe_raw)
 	var full_command: String = "\"" + kyodai_exe + "\""
 	var working_dir: String = kyodai_exe.get_base_dir()
 
