@@ -5,6 +5,7 @@ var data_manager: Node
 
 const DB_PATH = "user://kyodai.db"
 const FSM = preload("res://managers/system_manager/filesystem_sub_manager.gd")
+const SwitchPack = preload("res://utils/roms/switch_pack_resolver.gd")
 
 ## Expected schema (table -> column -> DDL fragment). Single source of truth for
 ## ensure_schema_alignment(), which ALTERs in missing columns at DB open.
@@ -33,6 +34,7 @@ const _EXPECTED_SCHEMA := {
 		"m3u_path": "TEXT DEFAULT ''", "unwrapped": "INTEGER DEFAULT 0",
 		"screenshots": "TEXT DEFAULT '[]'", "manuals": "TEXT DEFAULT '[]'",
 		"sha1_hash": "TEXT DEFAULT ''", "sha256_hash": "TEXT DEFAULT ''", "crc_hash": "TEXT DEFAULT ''",
+		"rom_files": "TEXT DEFAULT '[]'",
 	},
 	"rom_hash_index": {
 		"romm_id": "INTEGER NOT NULL", "sha1": "TEXT NOT NULL",
@@ -327,7 +329,8 @@ func _create_tables():
 		manuals TEXT DEFAULT '[]',
 		sha1_hash TEXT DEFAULT '',
 		sha256_hash TEXT DEFAULT '',
-		crc_hash TEXT DEFAULT ''
+		crc_hash TEXT DEFAULT '',
+		rom_files TEXT DEFAULT '[]'
 	)
 	""")
 
@@ -852,6 +855,75 @@ func get_library_port_index() -> Dictionary:
 	return index
 
 
+## DB-worker helper for port catalog matching. Returns the standard library
+## port hash/IGDB/title index PLUS a slim scalar-facts map for every library row
+## so _visibility_for_build never has to run thousands of SELECT * + JSON blob
+## parses on the main thread. Only Switch folder rows parse rom_files (for inner
+## base filename lookup); local file/dir checks run only on has_local_copy rows.
+func get_port_match_snapshot() -> Dictionary:
+	var index := get_library_port_index()
+	var facts := {}
+	if not _is_db_ready:
+		return {"index": index, "facts": facts}
+	var rows := query_array("SELECT romm_id, title, file_name, file_path, file_size, platform_slug, has_local_copy, title_id, cover_url, cover_path, description, genres, rating, release_date, rom_files FROM games")
+	for row in rows:
+		var rid := int(row.get("romm_id", 0))
+		if rid <= 0:
+			continue
+		var fn := _snap_str(row.get("file_name", ""))
+		var fpath := _snap_str(row.get("file_path", ""))
+		var slug := _snap_str(row.get("platform_slug", ""))
+		var has_local := int(row.get("has_local_copy", 0)) == 1
+		var local_pack_dir := ""
+		var local_path := ""
+		if has_local and fpath != "":
+			if slug == "switch" and FSM.dir_exists(fpath):
+				local_pack_dir = fpath
+			elif FSM.file_exists(fpath):
+				local_path = fpath
+		var inner_name := fn
+		if slug == "switch" and not SwitchPack.is_container_ext(fn.get_extension()):
+			if local_pack_dir != "":
+				var base_local := SwitchPack.resolve_base_container(local_pack_dir, [])
+				if base_local != "":
+					inner_name = base_local.get_file()
+			if inner_name == fn:
+				var rf_parsed = JSON.parse_string(str(row.get("rom_files", "[]")))
+				if rf_parsed is Array:
+					for e in SwitchPack.entries_by_role(rf_parsed, "base"):
+						var bfn := str(e.get("file_name", ""))
+						if bfn != "":
+							inner_name = bfn
+							break
+		facts[rid] = {
+			"romm_id": rid,
+			"title": _snap_str(row.get("title", "")),
+			"file_name": fn,
+			"base_file_name": inner_name,
+			"file_path": fpath,
+			"file_size": int(row.get("file_size", 0)),
+			"platform_slug": slug,
+			"has_local_copy": has_local,
+			"local_path": local_path,
+			"local_pack_dir": local_pack_dir,
+			"title_id": _snap_str(row.get("title_id", "")).to_upper(),
+			"cover_url": _snap_str(row.get("cover_url", "")),
+			"cover_path": _snap_str(row.get("cover_path", "")),
+			"description": _snap_str(row.get("description", "")),
+			"genres_csv": _snap_str(row.get("genres", "")),
+			"rating": float(row.get("rating", 0.0)),
+			"release_date": int(row.get("release_date", 0)),
+		}
+	return {"index": index, "facts": facts}
+
+
+static func _snap_str(val) -> String:
+	if val == null:
+		return ""
+	var s := str(val)
+	return "" if s == "<null>" else s
+
+
 ## Hash-candidate rows for port provisioning: every library ROM whose stored
 ## SHA-1, SHA-256, or CRC32 matches one of the supplied hash lists (chunked IN
 ## lookups on both the top-level columns and the archive-member side table).
@@ -1285,6 +1357,11 @@ func _row_to_game(row: Dictionary) -> GameResource:
 	game.sha1_hash = str(row.get("sha1_hash", ""))
 	game.sha256_hash = str(row.get("sha256_hash", ""))
 	game.crc_hash = str(row.get("crc_hash", ""))
+	game.rom_files = []
+	if row.get("rom_files", null) != null:
+		var rf_parsed = JSON.parse_string(str(row.get("rom_files", "[]")))
+		if rf_parsed is Array:
+			game.rom_files = rf_parsed
 
 	return game
 
@@ -1400,12 +1477,14 @@ func _scan_and_update_downloaded_games(root_folder: String) -> int:
 	(downloaded_sibling_ids on the master row) is rebuilt from member rows."""
 	# Slim read of the columns matching needs; deterministic order so conflicts
 	# resolve the same way on every scan.
-	var rows = query_array("SELECT romm_id, platform_slug, file_name, file_path, siblings, is_master_entry, has_local_copy FROM games ORDER BY romm_id")
+	var rows = query_array("SELECT romm_id, platform_slug, file_name, file_path, siblings, is_master_entry, has_local_copy, rom_files FROM games ORDER BY romm_id")
 	if rows.is_empty():
 		return 0
 
 	var row_by_id: Dictionary = {}        # romm_id -> row
 	var parsed_siblings: Dictionary = {}  # romm_id -> Array[Dictionary]
+	var parsed_rom_files: Dictionary = {} # romm_id -> Array (pack file descriptors)
+	var pack_by_romm: Dictionary = {}     # romm_id -> bool (Switch folder pack)
 	for row in rows:
 		var romm_id := int(row.get("romm_id", 0))
 		if romm_id == 0:
@@ -1416,6 +1495,13 @@ func _scan_and_update_downloaded_games(root_folder: String) -> int:
 		if json.parse(str(row.get("siblings", "[]"))) == OK and json.data is Array:
 			sibs = json.data
 		parsed_siblings[romm_id] = sibs
+		var rf: Array = []
+		var rf_parsed = JSON.parse_string(str(row.get("rom_files", "[]")))
+		if rf_parsed is Array:
+			rf = rf_parsed
+		parsed_rom_files[romm_id] = rf
+		var fn := str(row.get("file_name", ""))
+		pack_by_romm[romm_id] = (str(row.get("platform_slug", "")) == "switch" and not rf.is_empty() and not SwitchPack.is_container_ext(fn.get_extension()))
 
 	# Two-pass lookup: a row's OWN file_name claims its key first; sibling-JSON
 	# references only fill unclaimed keys and point at the SIBLING's row.
@@ -1472,6 +1558,13 @@ func _scan_and_update_downloaded_games(root_folder: String) -> int:
 		if file_to_romm.has(lookup_key):
 			matched[file_to_romm[lookup_key]] = root_folder + "/" + file_path
 
+	# Pack rows matched to a directory only count as complete when base and all
+	# pack payload files are actually present (an empty dir is not a download).
+	for rid in matched.keys():
+		if pack_by_romm.get(rid, false) and FSM.dir_exists(str(matched[rid])):
+			if not SwitchPack.pack_is_complete_local(str(matched[rid]), parsed_rom_files.get(rid, [])):
+				matched.erase(rid)
+
 	# Negative pass: rows flagged downloaded whose file is gone get cleared.
 	# Guarded per platform directory so an absent/unmounted platform folder
 	# never mass-clears its rows, and the stored file_path is checked directly
@@ -1488,14 +1581,19 @@ func _scan_and_update_downloaded_games(root_folder: String) -> int:
 			continue
 		var still_present := false
 		var stored_path := str(row.get("file_path", ""))
-		if stored_path != "" and (FSM.file_exists(stored_path) or FSM.dir_exists(stored_path)):
+		var is_pack: bool = bool(pack_by_romm.get(romm_id, false))
+		if stored_path != "" and FSM.file_exists(stored_path):
 			still_present = true
-		else:
+		elif stored_path != "" and FSM.dir_exists(stored_path):
+			still_present = (SwitchPack.pack_is_complete_local(stored_path, parsed_rom_files.get(romm_id, [])) if is_pack else true)
+		if not still_present:
 			var file_name := str(row.get("file_name", ""))
 			if file_name != "":
 				var candidate := root_folder + "/" + platform_slug + "/" + file_name
-				if FSM.file_exists(candidate) or FSM.dir_exists(candidate):
+				if FSM.file_exists(candidate):
 					still_present = true
+				elif FSM.dir_exists(candidate):
+					still_present = (SwitchPack.pack_is_complete_local(candidate, parsed_rom_files.get(romm_id, [])) if is_pack else true)
 		if not still_present:
 			cleared.append(romm_id)
 
@@ -1759,7 +1857,8 @@ func update_game(game: GameResource, callback: Callable = Callable()) -> bool:
 	manuals = ?,
 	sha1_hash = ?,
 	sha256_hash = ?,
-	crc_hash = ?
+	crc_hash = ?,
+	rom_files = ?
 WHERE romm_id = ?
 """
 			var bindings = [
@@ -1800,6 +1899,7 @@ WHERE romm_id = ?
 	game.sha1_hash,
 	game.sha256_hash,
 	game.crc_hash,
+	JSON.stringify(game.rom_files),
 	game.romm_id
 ]
 			var success = query_bool_unlocked(query, bindings)
@@ -2223,7 +2323,7 @@ func get_games_by_platform(platform_slug: String, filters: Dictionary = {}) -> A
 ## Grid hydration excludes large detail-only blobs. _row_to_game supplies safe
 ## defaults for these fields; opening Details still uses get_game_by_id()'s full
 ## row, including description/screenshots/provider_ids/igdb_metadata.
-const _GRID_COLUMNS := "id, romm_id, title, platform, platform_slug, cover_url, cover_path, cover_primary_color, cover_secondary_color, cover_tertiary_color, cover_colors_version, file_name, file_path, file_size, has_local_copy, last_updated, genres, rating, release_date, siblings, selected_sibling_id, is_master_entry, downloaded_sibling_ids, has_cover_art, last_played, play_seconds, status, now_playing, backlogged, hidden, hidden_from_home, is_favorite, title_id, save_id, save_usage, cover_group_id, cover_group_master, igdb_id, m3u_path, unwrapped"
+const _GRID_COLUMNS := "id, romm_id, title, platform, platform_slug, cover_url, cover_path, cover_primary_color, cover_secondary_color, cover_tertiary_color, cover_colors_version, file_name, file_path, file_size, has_local_copy, last_updated, genres, rating, release_date, siblings, selected_sibling_id, is_master_entry, downloaded_sibling_ids, has_cover_art, last_played, play_seconds, status, now_playing, backlogged, hidden, hidden_from_home, is_favorite, title_id, save_id, save_usage, cover_group_id, cover_group_master, igdb_id, m3u_path, unwrapped, rom_files"
 
 ## Columns for shuffle fetches: everything except the large description/
 ## screenshots blobs, whose per-row JSON parsing dominates bag-prep cost.

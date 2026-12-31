@@ -2460,15 +2460,17 @@ func _on_action_button_pressed() -> void:
 		var root_folder = DataManager.get_setting("games_root_folder")
 		var root_path: String = root_folder.value if root_folder else ""
 		if active_id != _current_game.romm_id:
-			# Sibling selected: check its own file, not the main entry's path
+			# Sibling selected: check its own file/folder, not the main entry's path
 			if root_path != "":
-				present = FSM.file_exists(_current_game.get_sibling_file_path(active_id, root_path))
+				var sib_path := _current_game.get_sibling_file_path(active_id, root_path)
+				present = FSM.file_exists(sib_path) or FSM.dir_exists(sib_path)
 		elif _current_game.file_path != "" and (FSM.dir_exists(_current_game.file_path) or FSM.file_exists(_current_game.file_path)):
 			present = true
 		else:
 			if root_path != "":
 				var active_file_name = _current_game.get_active_file_name()
-				present = FSM.file_exists(FSM.join_paths(root_path, _current_game.platform_slug, active_file_name))
+				var fallback_path := FSM.join_paths(root_path, _current_game.platform_slug, active_file_name)
+				present = FSM.file_exists(fallback_path) or FSM.dir_exists(fallback_path)
 
 		if not present:
 			# File is marked as downloaded but doesn't exist - redownload

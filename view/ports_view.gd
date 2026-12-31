@@ -7,6 +7,7 @@ extends LibraryView
 ## filter sheet and the A–Z carousel all work exactly like the Library.
 
 var _port_search_cache: Dictionary = {}
+var _catalog_dirty_while_hidden: bool = false
 
 
 func _ready() -> void:
@@ -28,8 +29,25 @@ func _exit_tree() -> void:
 
 func _on_port_catalog_updated() -> void:
 	_port_search_cache.clear()
+	# Never run platform-count queries and full grid/A-Z reloads on a background
+	# Ports tab (e.g. while user is on Home during startup). Refresh once when
+	# the user actually opens Ports.
+	if not UIManager.is_current_view(view_name):
+		_catalog_dirty_while_hidden = true
+		return
+	_refresh_port_data_now()
+
+
+func _refresh_port_data_now() -> void:
+	_catalog_dirty_while_hidden = false
 	_load_platforms_list()
 	_load_total_count(false)
+
+
+func on_view_show() -> void:
+	super.on_view_show()
+	if _catalog_dirty_while_hidden:
+		_refresh_port_data_now()
 
 
 func _query_platforms() -> Array[Dictionary]:

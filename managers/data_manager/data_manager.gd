@@ -510,12 +510,20 @@ func delete_game_download(game: GameResource, callback: Callable = Callable(), f
 			# Best-effort deletion: one stubborn disc must not strand the rest.
 			var any_existed := false
 			var any_failed := false
+			var platform_root := root_path + "/" + platform_slug
 			for del_file_name in delete_file_names:
-				var abs_path := root_path + "/" + platform_slug + "/" + del_file_name
+				var abs_path := platform_root + "/" + del_file_name
 				# Server-provided names must never escape the configured root.
-				if not FSM.is_path_contained(abs_path, root_path):
+				if not FSM.is_path_contained(abs_path, platform_root) or abs_path == platform_root:
 					push_error("[DataManager] Refusing to delete path outside games folder: " + abs_path)
 					any_failed = true
+					continue
+				# Folder pack ROMs (Switch file packs) are directories: remove tree.
+				if FSM.dir_exists(abs_path):
+					any_existed = true
+					if not FSM.delete_dir_recursive(abs_path) or FSM.dir_exists(abs_path):
+						any_failed = true
+						push_error("[DataManager] Failed to delete folder: " + abs_path)
 					continue
 				if not FSM.file_exists(abs_path):
 					continue

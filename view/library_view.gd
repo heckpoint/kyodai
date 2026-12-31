@@ -902,6 +902,7 @@ func _on_update_session_finished(_succeeded: Array, _failed: Array):
 		_load_total_count()
 
 func _on_games_removed(_platform_slug: String):
+	_load_platforms_list()
 	_load_total_count()
 
 func _on_sync_completed(success: bool, _message: String):
@@ -984,6 +985,14 @@ func _on_modal_item_selected(item_id: String, context: Dictionary):
 			var game = DataManager.get_game_by_id(romm_id)
 			if game:
 				DataManager.game_save.open_save_location(game)
+		"open_pack_folder":
+			var game = DataManager.get_game_by_id(romm_id)
+			if game and game.file_path != "":
+				var p: String = str(game.file_path)
+				if p.begins_with("user://") or p.begins_with("res://"):
+					p = ProjectSettings.globalize_path(p)
+				if DirAccess.dir_exists_absolute(p):
+					OS.shell_open(p)
 		"delete":
 			var game = DataManager.get_game_by_id(romm_id)
 			if LaunchManager.sessions.get_live_for_game(romm_id):

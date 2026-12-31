@@ -10,6 +10,7 @@ class_name HeadlessLaunchRunner
 ## post-launch save upload -> quit. All status is reported on stdout/stderr.
 
 const ARG_LAUNCH := "--kyodai-launch"
+const ARG_LAUNCH_PORT := "--kyodai-launch-port"
 
 const NETWORK_WAIT_TIMEOUT_SEC := 20.0
 const PRE_SYNC_TIMEOUT_SEC := 180.0
@@ -31,12 +32,25 @@ static func parse_launch_romm_id() -> int:
 		return -1
 	return args[idx + 1].to_int()
 
-## True when this process was started as the headless launch companion.
-## Lazily parsed from the command line so it is safe to call from any autoload
-## regardless of startup ordering.
+## Returns the port_id passed via --kyodai-launch-port, or "" when not headless port mode.
+static func parse_launch_port_id() -> String:
+	var args := OS.get_cmdline_args()
+	for user_arg in OS.get_cmdline_user_args():
+		if not args.has(user_arg):
+			args.append(user_arg)
+	var idx := args.find(ARG_LAUNCH_PORT)
+	if idx == -1 or idx + 1 >= args.size():
+		return ""
+	var val := str(args[idx + 1]).strip_edges()
+	if val == "" or val.begins_with("--"):
+		return ""
+	return val
+
+## True when this process was started as the headless launch companion
+## (either an emulated library game or a native port/recomp).
 static func is_active() -> bool:
 	if _active_cached == -1:
-		_active_cached = 1 if parse_launch_romm_id() > 0 else 0
+		_active_cached = 1 if (parse_launch_romm_id() > 0 or parse_launch_port_id() != "") else 0
 	return _active_cached == 1
 
 func run(romm_id: int) -> void:
@@ -125,6 +139,183 @@ func run(romm_id: int) -> void:
 
 	_exit(0, "Headless launch complete for " + game.get_display_name())
 
+## Headless companion flow for a native port/recomp launched from a Steam
+## shortcut: kyodai --headless -- --kyodai-launch-port <port_id>.
+## Runs the same non-interactive setup/config/ROM provisioning as
+## PortSubManager.launch_game (no downloads, dialogs, or UI overlay), wraps the
+## process with port save pre-download and post-upload, and tracks playtime.
+func run_port(port_id: String) -> void:
+	print("[HeadlessLauncher] Starting headless port launch for port_id=", port_id)
+
+	if SystemManager.platform.is_android():
+		_exit(1, "Port Steam shortcuts are desktop-only")
+		return
+
+	if not await _await_database_ready():
+		_exit(1, "Database failed to initialize")
+		return
+
+	var first_run = DataManager.get_setting("first_run_completed")
+	if first_run and not first_run.value:
+		_exit(1, "Kyodai first-run setup is not complete - open the Kyodai app once before launching from Steam")
+		return
+
+	var ports = LaunchManager.ports
+	if ports == null:
+		_exit(1, "Port manager is unavailable")
+		return
+	ports.ensure_catalog_loaded()
+	ports.refresh_library_match()
+
+	# Wait for manifest load + library match rebuild so selected_build and
+	# matched_romm_ids (needed by the save profile) are populated.
+	var waited := 0.0
+	var game: GameResource = null
+	while waited < 25.0:
+		game = ports.get_game_by_port_id(port_id)
+		if game != null and ports.is_catalog_ready():
+			break
+		await get_tree().create_timer(0.1).timeout
+		waited += 0.1
+
+	if game == null:
+		_exit(1, "No catalog port found for port_id=" + port_id + " (manifest may have changed - re-add the shortcut)")
+		return
+
+	var build: Dictionary = game.port_entry.get("selected_build", ports.select_build(game.port_entry))
+	if build is Dictionary:
+		build = build.duplicate(true)
+	if not (build is Dictionary) or build.is_empty():
+		_exit(1, "No build of " + game.title + " for this OS/architecture")
+		return
+
+	var state: Dictionary = ports.get_port_state(port_id)
+	if not ports.is_port_installed(port_id):
+		_exit(1, game.title + " is not installed - launch it from Kyodai once to install it before launching from Steam")
+		return
+	var release_tag := str(build.get("release_tag", ""))
+	if release_tag != "" and str(state.get("release_tag", "")) != release_tag:
+		_exit(1, game.title + " needs a port update - launch it once from Kyodai before using its Steam shortcut")
+		return
+
+	if str(build.get("setup_tier", "")) == "auto_confirm" and str(state.get("auto_confirm_release", "")) != release_tag:
+		_exit(1, "Launch " + game.title + " once in Kyodai to confirm its ROM before launching from Steam")
+		return
+
+	# A previous headless companion may have died while its game survived.
+	await LaunchManager.process.wait_for_initial_recovery()
+	var recovered: GameSession = LaunchManager.sessions.get_live_for_game(game.romm_id)
+	if recovered and recovered.backend == GameSession.Backend.DESKTOP_PROCESS:
+		print("[HeadlessLauncher] Reattached to surviving port process; resuming wait without a second launch")
+		await _wait_for_session_exit(recovered)
+		await _post_launch_port(game, recovered)
+		_exit(0, "Headless port launch complete for " + game.title)
+		return
+
+	_warn_if_other_instance_running()
+
+	build["_port_id"] = game.port_id
+	ports.apply_prelaunch_config_for_build(build)
+	var provision: Dictionary = await ports.provision_rom(game, build)
+	if not provision.get("ok", false):
+		_exit(1, str(provision.get("error", "Could not provision ROM for " + game.title)))
+		return
+	var prep_ok: bool = await ports.run_prepare_for_build(build, provision.get("input_paths", {}))
+	if not prep_ok:
+		_exit(1, "Port setup step failed for " + game.title)
+		return
+	ports.apply_prelaunch_config_for_build(build)
+
+	if await _await_romm_connection():
+		await _pre_launch_sync_port(game)
+	else:
+		push_warning("[HeadlessLauncher] RomM unreachable - launching port without save sync")
+
+	var intent: LaunchIntent = ports.build_desktop_port_intent(game, build, provision)
+	if intent == null or not intent.is_valid():
+		_exit(1, "Failed to create a valid launch intent for " + game.title)
+		return
+
+	print("[HeadlessLauncher] Launching port: ", intent)
+	var pid: int = await LaunchManager.process._create_desktop_process(intent)
+	if pid <= 0:
+		_exit(1, "Failed to start port process")
+		return
+
+	var exe_name := str(intent.launch_args[0]).get_file().get_basename().to_lower() if not intent.launch_args.is_empty() else ""
+	print("[HeadlessLauncher] Port running (pid=", pid, ") - waiting for exit")
+	var pgid: int = LaunchManager.process.get_pgid(pid)
+	var session: GameSession = LaunchManager.sessions.begin_session(game, GameSession.Backend.DESKTOP_PROCESS, {
+		"emulator_id": intent.emulator_id,
+		"policy": {"origin": "headless", "port_id": port_id},
+		"runtime": {
+			"pid": pid,
+			"pgid": pgid,
+			"process_start_ticks": LaunchManager.process._process_start_ticks(pid),
+			"boot_id": LaunchManager.process._current_boot_id(),
+			"signature": intent.rom_path,
+			"exe_signature": exe_name,
+		},
+	})
+	LaunchManager.sessions.activate_session(session, pid)
+	ports.update_last_played(game)
+
+	await _wait_for_session_exit(session)
+
+	print("[HeadlessLauncher] Port exited - finishing session and save upload")
+	await _post_launch_port(game, session)
+	_exit(0, "Headless port launch complete for " + game.title)
+
+
+func _pre_launch_sync_port(game: GameResource) -> void:
+	print("[HeadlessLauncher] Pre-launch port save download starting")
+	var state := {"done": false}
+	DataManager.auto_download_port_saves(game, func(): state["done"] = true)
+	var waited := 0.0
+	while not state["done"] and waited < PRE_SYNC_TIMEOUT_SEC:
+		await get_tree().create_timer(0.25).timeout
+		waited += 0.25
+	if not state["done"]:
+		push_warning("[HeadlessLauncher] Pre-launch port save download timed out - launching anyway")
+	else:
+		print("[HeadlessLauncher] Pre-launch port save download complete")
+
+
+func _post_launch_port(game: GameResource, session: GameSession) -> void:
+	# SessionSubManager skips its deferred port upload for headless port sessions
+	# (session.policy.port_id set), so the companion owns and awaits it here.
+	_finalize_session(session)
+	LaunchManager.process.request_pending_recovery()
+
+	var save_sync_auto: bool = false
+	var auto_setting = DataManager.get_setting("save_sync_auto")
+	if auto_setting and auto_setting.value is bool:
+		save_sync_auto = bool(auto_setting.value)
+	if not save_sync_auto or not DataManager.has_port_save_layout(game):
+		print("[HeadlessLauncher] No post-launch port upload configured/needed")
+		return
+	if not SystemManager.network.is_romm_connected():
+		push_warning("[HeadlessLauncher] RomM unreachable - skipping post-launch port save upload")
+		return
+
+	var state := {"done": false, "success": false, "message": ""}
+	DataManager.sync_port_saves(game, func(success: bool, message: String):
+		state["done"] = true
+		state["success"] = success
+		state["message"] = message
+	)
+	var waited := 0.0
+	while not state["done"] and waited < UPLOAD_TIMEOUT_SEC:
+		await get_tree().create_timer(0.25).timeout
+		waited += 0.25
+	if not state["done"]:
+		push_warning("[HeadlessLauncher] Post-launch port save upload timed out")
+	elif not state["success"]:
+		push_warning("[HeadlessLauncher] Post-launch port save upload failed: " + str(state["message"]))
+	else:
+		print("[HeadlessLauncher] Post-launch port save upload complete")
+
+
 func _wait_for_session_exit(session: GameSession) -> void:
 	var tracked_pid := int(session.runtime.get("pid", -1))
 	var tracked_pgid := int(session.runtime.get("pgid", -1))
@@ -134,7 +325,10 @@ func _wait_for_session_exit(session: GameSession) -> void:
 			if tracked_pgid > 1 and tracked_pgid != LaunchManager.process.get_own_pgid():
 				alive = LaunchManager.process.is_group_alive(tracked_pgid)
 			if not alive:
-				var target: Dictionary = LaunchManager.process.resolve_live_target(tracked_pid, session.game.file_path)
+				var signature := str(session.runtime.get("signature", ""))
+				if signature == "" and session.game != null:
+					signature = session.game.file_path
+				var target: Dictionary = LaunchManager.process.resolve_live_target(tracked_pid, signature, str(session.runtime.get("exe_signature", "")))
 				alive = int(target.get("pid", -1)) > 0
 				if alive:
 					var new_pid := int(target.get("pid", tracked_pid))

@@ -1149,6 +1149,11 @@ func get_romm_download_url(game_id: int, file_name: String) -> String:
 	var encoded_filename = file_name.uri_encode()
 	return _base_url.rstrip("/") + "/api/roms/" + str(game_id) + "/content/" + encoded_filename
 
+## Gets the raw per-RomFile download URL (RomFile.id, not romm_id). Used for
+## individual members of multi-file/folder ROM packs so no ZIP is returned.
+func get_romm_file_download_url(file_id: int, file_name: String) -> String:
+	return _base_url.rstrip("/") + "/api/roms/" + str(file_id) + "/files/content/" + file_name.uri_encode()
+
 ## Returns the authentication header for RomM requests
 func get_auth_header() -> String:
 	return _get_auth_header()

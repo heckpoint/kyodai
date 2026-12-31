@@ -475,6 +475,10 @@ func _should_upload_saves(session: GameSession) -> bool:
 	# Ports use a real matched ROM id plus a layout-derived emulator tag and only
 	# upload when a verified or user-selected save layout exists.
 	if session.game and session.game.source == "port":
+		# Headless port companions own and await their post-launch upload before
+		# quitting; skip the session's fire-and-forget deferred upload for them.
+		if str(session.policy.get("origin", "")) == "headless" and str(session.policy.get("port_id", "")) != "":
+			return false
 		return DataManager.has_port_save_layout(session.game)
 	return not session.is_shuffler() and session.romm_id != 0
 

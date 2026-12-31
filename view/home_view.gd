@@ -31,6 +31,8 @@ var _steam_loaded: bool = false
 var _port_games: Array[GameResource] = []
 var _port_games_count: int = 0
 var _port_loaded: bool = false
+var _last_port_home_signature: String = ""
+var _port_catalog_dirty_while_hidden: bool = false
 
 # Cached merged list of DB + Steam + installed-port games (rebuilt when dirty)
 var _merged_games_cache: Array[GameResource] = []
@@ -105,6 +107,8 @@ func _connect_signals() -> void:
 			DataManager.game_updated.connect(_on_game_updated)
 		if not DataManager.game_home_visibility_changed.is_connected(_on_game_home_visibility_changed):
 			DataManager.game_home_visibility_changed.connect(_on_game_home_visibility_changed)
+		if not DataManager.games_removed.is_connected(_on_games_removed):
+			DataManager.games_removed.connect(_on_games_removed)
 		if not DataManager.scan_for_downloaded_games_completed.is_connected(_on_scan_completed):
 			DataManager.scan_for_downloaded_games_completed.connect(_on_scan_completed)
 		if not DataManager.sync_completed.is_connected(_on_sync_completed):
@@ -135,6 +139,8 @@ func _exit_tree() -> void:
 			DataManager.game_updated.disconnect(_on_game_updated)
 		if DataManager.game_home_visibility_changed.is_connected(_on_game_home_visibility_changed):
 			DataManager.game_home_visibility_changed.disconnect(_on_game_home_visibility_changed)
+		if DataManager.games_removed.is_connected(_on_games_removed):
+			DataManager.games_removed.disconnect(_on_games_removed)
 		if DataManager.scan_for_downloaded_games_completed.is_connected(_on_scan_completed):
 			DataManager.scan_for_downloaded_games_completed.disconnect(_on_scan_completed)
 		if DataManager.sync_completed.is_connected(_on_sync_completed):
@@ -301,17 +307,27 @@ func _load_steam_games() -> void:
 	_merged_cache_dirty = true
 
 
-func _load_port_games() -> void:
+func _load_port_games(update_signature: bool = true) -> void:
 	if LaunchManager.ports:
 		LaunchManager.ports.ensure_catalog_loaded()
-		if LaunchManager.ports.is_catalog_ready():
+		if LaunchManager.ports.is_manifest_loaded():
 			_port_games = LaunchManager.ports.get_installed_games()
 			_port_games.sort_custom(func(a: GameResource, b: GameResource) -> bool:
 				return a.last_played > b.last_played
 			)
 			_port_loaded = true
 	_port_games_count = _port_games.size()
+	if update_signature:
+		_last_port_home_signature = _compute_port_home_signature()
 	_merged_cache_dirty = true
+
+
+func _compute_port_home_signature() -> String:
+	var parts: PackedStringArray = []
+	for g in _port_games:
+		parts.append(str(g.port_id) + ":" + str(g.last_played) + ":" + str(g.play_seconds) + ":" + ("1" if g.hidden_from_home else "0"))
+	parts.sort()
+	return "|".join(parts)
 
 
 func _non_db_games() -> Array[GameResource]:
@@ -611,12 +627,32 @@ func _on_steam_games_updated():
 
 
 func _on_port_catalog_updated() -> void:
-	"""Refresh installed-port cards after catalog, install, or launch updates."""
-	_port_loaded = false
-	_load_port_games()
+	"""Refresh installed-port cards after catalog, install, or launch updates.
+
+	Only rebuilds the Home grid when the installed-port set/metadata actually
+	changed. Port catalog visibility-match rebuilds emit catalog_updated too, and
+	those previously nuked _merged_games_cache and forced _refresh_buffer() on
+	Home even though installed ports hadn't changed (the post-UI stutter)."""
+	_load_port_games(false)
+	var sig := _compute_port_home_signature()
+	if sig == _last_port_home_signature:
+		return
+	_last_port_home_signature = sig
+	if not UIManager.is_current_view(view_name):
+		_port_catalog_dirty_while_hidden = true
+		_merged_cache_dirty = true
+		return
 	_merged_games_cache.clear()
 	_merged_cache_start = 0
 	_merged_cache_end = 0
+	_merged_cache_dirty = true
+	_load_total_count(false, false, Callable(), false)
+
+
+func _on_games_removed(_platform_slug: String) -> void:
+	# Server-deletion reconciliation (or platform removal) deleted rows after
+	# sync_completed already fired; refresh Home so removed cards never linger
+	# until a manual refresh.
 	_merged_cache_dirty = true
 	_load_total_count(false, false, Callable(), false)
 
@@ -654,9 +690,14 @@ func on_view_show():
 	super.on_view_show()
 	# Catch up if sync_completed fired while this view was disconnected.
 	_catch_up_missed_sync()
+	# Catch up on installed-port changes deferred while this view was hidden.
+	if _port_catalog_dirty_while_hidden:
+		_port_catalog_dirty_while_hidden = false
+		if not _is_loading and not _total_count_load_pending:
+			_load_total_count(false, false, Callable(), false)
 	# Refresh the view when shown (in case downloads happened while away)
 	# Skip if we haven't loaded data yet or a load is already pending.
-	if not _is_loading and not _total_count_load_pending and _total_games > 0:
+	elif not _is_loading and not _total_count_load_pending and _total_games > 0:
 		# Check if cache is still valid before using it
 		if _validate_cached_data():
 			_load_total_count(true, false)
@@ -674,6 +715,23 @@ func _validate_cached_data() -> bool:
 	if current_steam_count != _steam_games_count:
 		push_warning("[HomeView] Steam count mismatch: cached=%d, current=%d" % [_steam_games_count, current_steam_count])
 		return false
+
+	# Installed ports change independently of Steam/RomM DB rows; detect when the
+	# installed port set changed while away (even at same count) so on_view_show
+	# reloads it fresh.
+	if LaunchManager.ports and LaunchManager.ports.is_manifest_loaded():
+		var current_ports: Array[GameResource] = LaunchManager.ports.get_installed_games()
+		if current_ports.size() != _port_games.size():
+			return false
+		for cp in current_ports:
+			var found := false
+			for pg in _port_games:
+				if pg.port_id == cp.port_id:
+					found = true
+					break
+			if not found:
+				push_warning("[HomeView] Installed port set changed; refreshing Home port list")
+				return false
 	
 	# Check if we have the expected number of games cached. Compare against the
 	# grid's SOURCE count — "total" is padded with placeholder slots to fill the
@@ -830,7 +888,19 @@ func _on_modal_item_selected(item_id: String, context: Dictionary):
 			var game = DataManager.get_game_by_id(romm_id)
 			if game:
 				SteamVDFWriter.add_game(game)
+			else:
+				var port_game: GameResource = LaunchManager.ports.get_game_by_romm_id(romm_id)
+				if port_game and port_game.source == "port" and LaunchManager.ports.is_port_installed(port_game.port_id):
+					SteamVDFWriter.add_port_game(port_game)
 		"open_save_location":
 			var game = DataManager.get_game_by_id(romm_id)
 			if game:
 				DataManager.game_save.open_save_location(game)
+		"open_pack_folder":
+			var game = DataManager.get_game_by_id(romm_id)
+			if game and game.file_path != "":
+				var p: String = str(game.file_path)
+				if p.begins_with("user://") or p.begins_with("res://"):
+					p = ProjectSettings.globalize_path(p)
+				if DirAccess.dir_exists_absolute(p):
+					OS.shell_open(p)

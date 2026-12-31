@@ -781,6 +781,9 @@ func _record_owner_alive(record: Dictionary) -> bool:
 func _recovery_role_allows(record: Dictionary) -> bool:
 	var origin := str(record.get("policy", {}).get("origin", ""))
 	if origin == "headless":
+		var headless_port_id := HeadlessLaunchRunner.parse_launch_port_id()
+		if headless_port_id != "":
+			return str(record.get("policy", {}).get("port_id", "")) == headless_port_id
 		return HeadlessLaunchRunner.is_active() and HeadlessLaunchRunner.parse_launch_romm_id() == int(record.get("romm_id", 0))
 	return not HeadlessLaunchRunner.is_active()
 

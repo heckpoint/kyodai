@@ -9,6 +9,7 @@ const CSM = preload("res://managers/system_manager/config_sub_manager.gd")
 const GameExtraction = preload("res://utils/filesystem/game_extraction.gd")
 const OperationLifecycle = preload("res://utils/filesystem/operation_lifecycle.gd")
 const _SigilRunner = preload("res://utils/identity/sigil_runner.gd")
+const SwitchPack = preload("res://utils/roms/switch_pack_resolver.gd")
 
 var launch_manager: Node
 
@@ -152,6 +153,26 @@ func _prepare_game_for_launch(game: GameResource, emulator_id: String, is_shuffl
 			rel = rel.substr(5)
 		temp_intent.rom_path = FSM.join_paths(library_root, rel)
 		if DEBUG_LOG: print("[GameManager] _prepare_game_for_launch: Resolved relative ROM path -> " + temp_intent.rom_path)
+
+	# Switch folder packs: resolve the inner base container (.nsp/.xci) before
+	# Sigil identity extraction and {rom} argument building. Never pass the pack
+	# folder, an update NSP, or a DLC NSP to Eden. Loose .nsp/.xci files untouched.
+	if game.platform_slug == "switch":
+		var switch_path: String = temp_intent.rom_path
+		if FSM.dir_exists(switch_path):
+			var base_file: String = SwitchPack.resolve_base_container(switch_path, game.rom_files)
+			if base_file == "":
+				SystemManager.notifications.show_notification("Base game NSP not found in Switch pack folder", SystemManager.notifications.Type.ERROR)
+				_last_prepared_rom_path = ""
+				return false
+			temp_intent.rom_path = base_file
+		elif FSM.file_exists(switch_path) and switch_path.get_extension().to_lower() == "zip":
+			var zip_base: String = await _extract_switch_zip_pack(switch_path)
+			if zip_base == "":
+				SystemManager.notifications.show_notification("Failed to extract Switch pack archive", SystemManager.notifications.Type.ERROR)
+				_last_prepared_rom_path = ""
+				return false
+			temp_intent.rom_path = zip_base
 
 	# Generic ID pass: any launch whose save flow keys on the title ID gets one
 	# extraction attempt, regardless of emulator family. Per-family prep flows
@@ -372,6 +393,43 @@ func _resolve_eden_title_id_from_db(game_name: String, emulator_id: String) -> S
 	
 	if DEBUG_LOG: print("[GameManager] Eden DB lookup: exhausted all roots, no title id found")
 	return ""
+
+## Extracts a Switch file-pack ZIP into a sibling .extracted folder and returns
+## the inner base container path (or "" on failure / missing base).
+func _extract_switch_zip_pack(zip_path: String) -> String:
+	var dest := zip_path.get_base_dir() + "/" + zip_path.get_file().get_basename() + ".extracted"
+	var existing := _find_switch_base_in_dir(dest)
+	if existing != "":
+		return existing
+	FSM.make_dir_recursive(dest.get_base_dir())
+	var item_id: String = SystemManager.download.queue_extraction(zip_path, dest, "switch_pack", zip_path.get_file(), true)
+	if item_id == "":
+		return ""
+	var ok: bool = await _await_extraction(item_id, "GameManager SwitchPack", 900.0)
+	if not ok:
+		return ""
+	return _find_switch_base_in_dir(dest)
+
+
+func _find_switch_base_in_dir(dir_path: String) -> String:
+	if not FSM.dir_exists(dir_path):
+		return ""
+	var direct := SwitchPack.resolve_base_container(dir_path, [])
+	if direct != "":
+		return direct
+	var d := DirAccess.open(dir_path)
+	if d == null:
+		return ""
+	d.list_dir_begin()
+	var fn := d.get_next()
+	while fn != "":
+		if fn != "." and fn != ".." and d.current_is_dir():
+			var sub_base := SwitchPack.resolve_base_container(dir_path.rstrip("/") + "/" + fn, [])
+			if sub_base != "":
+				return sub_base
+		fn = d.get_next()
+	return ""
+
 
 func _prepare_eden_game(game: GameResource, intent: LaunchIntent) -> bool:
 	if game.get_active_title_id() != "":

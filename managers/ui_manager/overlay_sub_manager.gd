@@ -611,6 +611,10 @@ func show_game_context_menu(romm_id: int, anchor: Control, show_delete: bool = t
 		]
 		if SystemManager.platform.is_windows() or SystemManager.platform.is_linux():
 			port_items.append({"id": "port_open_folder", "text": "Open Port Folder", "icon": "folder-open"})
+			# Home context menu only (show_hide is _is_in_home_view()), and only
+			# once the native port binary is installed (like downloaded ROMs).
+			if show_hide and LaunchManager.ports.is_port_installed(game.port_id):
+				port_items.append({"id": "add_to_steam", "text": "Add to Steam"})
 		if _game_details_sheet:
 			_game_details_sheet.prepare_for_game(romm_id, game)
 		return show_context_menu(port_items, anchor, {"romm_id": romm_id})
@@ -630,6 +634,10 @@ func show_game_context_menu(romm_id: int, anchor: Control, show_delete: bool = t
 	# Save folder browsing only makes sense where the OS has a file manager
 	if game and (SystemManager.platform.is_windows() or SystemManager.platform.is_linux()):
 		items.append({"id": "open_save_location", "text": "Open Save Location", "icon": "folder-open"})
+		# Switch folder pack: browse downloaded base/update/dlc NSPs (for installing
+		# updates/DLC in Eden manually).
+		if game.platform_slug == "switch" and FSM.dir_exists(game.file_path):
+			items.append({"id": "open_pack_folder", "text": "Open Pack Folder", "icon": "folder-open"})
 
 	items.append({"id": "card_designer", "text": "Card Designer", "icon": "cards-outline"})
 	# Home view only: hiding removes the game from the Home grid (local-only

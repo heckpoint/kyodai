@@ -7,6 +7,7 @@ class_name DownloadSubManager
 
 const FSM = preload("res://managers/system_manager/filesystem_sub_manager.gd")
 const CoverTrace = preload("res://utils/cover_trace.gd")
+const SwitchPack = preload("res://utils/roms/switch_pack_resolver.gd")
 
 const DEBUG_LOG: bool = false
 
@@ -774,6 +775,12 @@ func queue_game_download(game: GameResource, on_all_complete: Callable = Callabl
 			on_all_complete.call(false)
 		return
 
+	# Switch folder packs download each RomFile individually into a mirrored
+	# pack folder (base/ or top-level + update/ + dlc/) rather than a flat file.
+	if SwitchPack.is_folder_game(game):
+		_queue_switch_pack_download(game, platform_dir, on_all_complete)
+		return
+
 	if M3USubManager.supports_m3u(game.platform_slug) and game.is_multi_disc():
 		var missing: Array[Dictionary] = []
 		for entry in game.get_disc_entries():
@@ -797,6 +804,131 @@ func queue_game_download(game: GameResource, on_all_complete: Callable = Callabl
 		if on_all_complete.is_valid():
 			on_all_complete.call(success)
 	)
+
+## Downloads all payload RomFiles of a Switch folder pack into a per-game
+## directory (<games_root>/<slug>/<fs_name>) preserving rel_dir subfolders.
+## Tracks parts by RomFile.id/unique negative keys (never romm_id, which is shared
+## by every part of one ROM) and stamps has_local_copy/file_path only once, to
+## the pack folder path, after all parts verify complete.
+func _queue_switch_pack_download(game: GameResource, platform_dir: String, on_all_complete: Callable) -> void:
+	var folder_name := FSM.sanitize_server_filename(game.file_name)
+	if folder_name == "":
+		folder_name = "rom_" + str(game.romm_id)
+	var pack_root := platform_dir.rstrip("/") + "/" + folder_name
+	if not FSM.is_path_contained(pack_root, platform_dir):
+		push_error("[SystemManager.download] Pack folder escapes platform folder, refusing download")
+		if on_all_complete.is_valid():
+			on_all_complete.call(false)
+		return
+
+	var parts: Array = SwitchPack.payload_files(game.rom_files)
+	if parts.is_empty():
+		SystemManager.notifications.show_notification("No downloadable files found in pack for " + game.get_display_name(), SystemManager.notifications.Type.ERROR)
+		if on_all_complete.is_valid():
+			on_all_complete.call(false)
+		return
+
+	FSM.make_dir_recursive(pack_root)
+	# One aggregated pinned notification for multi-part packs (synthetic part
+	# keys are unique negative ints, distinct from real romm_ids).
+	var group_entries: Array[Dictionary] = []
+	var part_keys: Array = []
+	var used_keys := {}
+	for i in range(parts.size()):
+		var rid := int(parts[i].get("id", 0))
+		var pk: int = -rid if rid > 0 else -(1000000 + i)
+		while used_keys.has(pk):
+			pk -= 1
+		used_keys[pk] = true
+		part_keys.append(pk)
+		group_entries.append({"id": pk, "file_name": str(parts[i].get("file_name", "")), "file_size": int(parts[i].get("size", 0))})
+	var group_id := _create_download_group(game, group_entries, false)
+
+	var state := {"done_count": 0, "failed": false, "loop_done": false, "fired": false}
+	for i in range(parts.size()):
+		var entry: Dictionary = parts[i]
+		var pk: int = part_keys[i]
+		var rel := str(entry.get("rel_path", ""))
+		var base_name := FSM.sanitize_server_filename(str(entry.get("file_name", "")))
+		if base_name == "" or rel == "":
+			state.failed = true
+			state.done_count = int(state.done_count) + 1
+			continue
+		# Validate rel_dir subpath containment under pack_root.
+		var dest := pack_root + "/" + rel
+		if not FSM.is_path_contained(dest, pack_root):
+			push_error("[SystemManager.download] Unsafe pack member path rejected: " + rel)
+			state.failed = true
+			state.done_count = int(state.done_count) + 1
+			continue
+		# Also ensure directory portion matches rel_dir (rel derived from validated fields).
+		FSM.make_dir_recursive(dest.get_base_dir())
+		var file_id := int(entry.get("id", 0))
+		var expected_size := int(entry.get("size", 0))
+		if file_id <= 0:
+			state.failed = true
+			state.done_count = int(state.done_count) + 1
+			continue
+
+		# Skip parts already complete on disk with no in-progress state file.
+		if FSM.file_exists(dest) and not FSM.file_exists(_get_state_file_path(dest)):
+			var on_disk := FSM.get_file_size(dest)
+			if expected_size <= 0 or on_disk == expected_size:
+				state.done_count = int(state.done_count) + 1
+				_settle_group_disc(group_id, pk, true)
+				continue
+
+		var url: String = SystemManager.network.get_romm_file_download_url(file_id, base_name)
+		var on_done := func(ok: bool):
+			_on_switch_pack_part_settled(state, game, pack_root, parts.size(), group_id, pk, rel.get_file(), ok, on_all_complete)
+		var item_id := queue_download(url, dest, "game", game.get_display_name(), false, "", game, {}, game.romm_id, true, group_id != "", expected_size, false, false, group_id)
+		if item_id == "":
+			var existing_id := _find_item_id_by_url(url)
+			if existing_id != "":
+				_register_group_item(group_id, existing_id, pk, expected_size)
+				if not _completion_watchers.has(existing_id):
+					_completion_watchers[existing_id] = []
+				_completion_watchers[existing_id].append(on_done)
+				continue
+			_on_switch_pack_part_settled(state, game, pack_root, parts.size(), group_id, pk, base_name, false, on_all_complete)
+			continue
+		_register_group_item(group_id, item_id, pk, expected_size)
+		if not _completion_watchers.has(item_id):
+			_completion_watchers[item_id] = []
+		_completion_watchers[item_id].append(on_done)
+
+	state["loop_done"] = true
+	_check_switch_pack_batch(state, game, pack_root, parts.size(), on_all_complete)
+
+
+func _on_switch_pack_part_settled(state: Dictionary, game: GameResource, pack_root: String, expected_count: int, group_id: String, part_key: int, label: String, ok: bool, on_all_complete: Callable) -> void:
+	state["done_count"] = int(state.get("done_count", 0)) + 1
+	if not ok:
+		state["failed"] = true
+		_settle_group_disc(group_id, part_key, false, label)
+	_check_switch_pack_batch(state, game, pack_root, expected_count, on_all_complete)
+
+
+func _check_switch_pack_batch(state: Dictionary, game: GameResource, pack_root: String, expected_count: int, on_all_complete: Callable) -> void:
+	if not bool(state.get("loop_done", false)) or bool(state.get("fired", false)):
+		return
+	if int(state.get("done_count", 0)) < expected_count:
+		return
+	state["fired"] = true
+	var complete := (not bool(state.get("failed", false))) and SwitchPack.pack_is_complete_local(pack_root, game.rom_files)
+	if complete:
+		# Stamp folder path on the pack's own row once; in-memory fields update
+		# synchronously inside record_variant_download.
+		DataManager.record_variant_download(game, game.romm_id, pack_root)
+		download_completed.emit("pack_" + str(game.romm_id) + "_" + str(Time.get_ticks_msec()), true, pack_root)
+		SystemManager.notifications.show_notification(game.get_display_name() + " pack downloaded (updates/DLC stored alongside base)", SystemManager.notifications.Type.SUCCESS)
+		if on_all_complete.is_valid():
+			on_all_complete.call(true)
+	else:
+		SystemManager.notifications.show_notification("Pack download incomplete for " + game.get_display_name() + " - retry to resume missing files", SystemManager.notifications.Type.ERROR)
+		if on_all_complete.is_valid():
+			on_all_complete.call(false)
+
 
 ## Queues downloads for a set of disc entries (from GameResource.get_disc_entries)
 ## into dest_dir. on_entry_done(entry, success) fires per disc;

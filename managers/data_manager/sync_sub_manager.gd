@@ -14,6 +14,7 @@ var data_manager: Node
 const FSM = preload("res://managers/system_manager/filesystem_sub_manager.gd")
 const CoverPalette = preload("res://utils/cover_palette.gd")
 const ManualHelper = preload("res://utils/manuals/manual_helper.gd")
+const SwitchPack = preload("res://utils/roms/switch_pack_resolver.gd")
 
 # Sync state machine
 enum SyncState {
@@ -506,6 +507,7 @@ func _run_sync_threaded(enabled_platforms: Array, disabled_platforms: Array[Stri
 
 		var platform_complete = false
 		var platform_batch_count = 0
+		var platform_server_total := 0
 		var batch_size = 250 if not SystemManager.platform.is_android() else 150
 
 		# Parallel fetch state
@@ -556,6 +558,7 @@ func _run_sync_threaded(enabled_platforms: Array, disabled_platforms: Array[Stri
 				continue
 
 			var total = int(result.data.get("total", 0))
+			platform_server_total = total
 			if _sync_current_offset == 0 and _sync_current_updated_after == "":
 				# An unfiltered first page is also the authoritative reconcile total.
 				_precalc_platform_totals[str(platform_id)] = total
@@ -656,7 +659,7 @@ func _run_sync_threaded(enabled_platforms: Array, disabled_platforms: Array[Stri
 		# their updated_after window, so they reconcile via a cheap server-total
 		# tripwire (only enumerating all ids when counts disagree).
 		if _sync_current_updated_after == "" and _sync_platform_fully_enumerated:
-			_sync_total_removed += _reconcile_platform_deletions(platform.slug)
+			_sync_total_removed += _reconcile_platform_deletions(platform.slug, platform_server_total)
 		elif _sync_current_updated_after != "" and _sync_current_window_completed:
 			_sync_total_removed += _reconcile_platform_deletions_count_checked(platform.slug, platform_id)
 
@@ -1112,10 +1115,11 @@ func _reconcile_platform_deletions_count_checked(platform_slug: String, platform
 	if server_total < 0:
 		var probe = SystemManager.network.fetch_games_sync(str(platform_id), 0, 1, "", false)
 		if not probe.success:
-			if DEBUG_LOG: print("[SyncThread] Incremental reconcile probe failed for %s - skipping" % platform_slug)
+			push_warning("[SyncThread] Incremental reconcile probe failed for %s - skipping" % platform_slug)
 			return 0
 		server_total = int(probe.data.get("total", -1))
 		if server_total < 0:
+			push_warning("[SyncThread] Incremental reconcile probe for %s returned invalid total - skipping" % platform_slug)
 			return 0
 		_precalc_platform_totals[str(platform_id)] = server_total
 
@@ -1129,12 +1133,12 @@ func _reconcile_platform_deletions_count_checked(platform_slug: String, platform
 		)
 	, 60000)
 	if local_count == null or not (local_count is int):
+		push_warning("[SyncThread] Incremental reconcile for %s: local count query failed/timed out - skipping" % platform_slug)
 		return 0
 	if server_total == local_count:
 		return 0
 	if server_total == 0:
-		# An emptied platform would trip the mass-deletion guardrails anyway;
-		# leave it to an explicit full sync.
+		# An emptied platform is reconciled on explicit full sync only.
 		print("[SyncThread] Incremental reconcile for %s: server reports 0 roms vs %d local rows - skipping (force a full sync to reconcile)" % [platform_slug, local_count])
 		return 0
 
@@ -1146,35 +1150,40 @@ func _reconcile_platform_deletions_count_checked(platform_slug: String, platform
 		var page = SystemManager.network.fetch_games_sync(str(platform_id), offset, batch_size, "", false)
 		if not page.success:
 			# Never delete on a partial enumeration.
-			print("[SyncThread] Incremental reconcile enumeration failed for %s at offset %d - nothing deleted" % [platform_slug, offset])
+			push_warning("[SyncThread] Incremental reconcile enumeration failed for %s at offset %d - nothing deleted" % [platform_slug, offset])
 			return 0
 		var items = page.data.get("items", [])
 		if items.is_empty():
-			break
+			# Server reported more items than pages returned: partial enumeration.
+			# Never reconcile a partial enumeration (do not rely on ratio guards).
+			push_warning("[SyncThread] Incremental reconcile for %s ended early at offset %d of %d (empty page) - nothing deleted" % [platform_slug, offset, server_total])
+			return 0
 		for item in items:
 			if item is Dictionary:
 				seen.append(int(item.get("id", 0)))
 		offset += batch_size
 	_sync_seen_ids = seen
 	_sync_platform_fully_enumerated = true
-	return _reconcile_platform_deletions(platform_slug)
+	return _reconcile_platform_deletions(platform_slug, server_total)
 
 
-func _reconcile_platform_deletions(platform_slug: String) -> int:
+func _reconcile_platform_deletions(platform_slug: String, expected_server_total: int = -1) -> int:
 	"""Sync thread: delete local rows whose romm_id the server no longer lists
 	for this platform. Only call after a COMPLETE full enumeration - partial or
 	incremental syncs must never trigger deletes. Returns the number removed.
 
-	Guardrails: the enumeration must cover at least RECONCILE_MIN_SEEN_FRACTION
-	of the local rows, and batches above RECONCILE_AUTO_DELETE_THRESHOLD wait
-	for explicit user confirmation (server_deletions_detected signal)."""
+	Guardrails: Guard 1 checks collected IDs against the SERVER-REPORTED total
+	(expected_server_total) to catch truncated enumerations. It must NOT compare
+	against post-upsert local_count: after a server re-folder/re-import, local DB
+	contains both new rows and stale removed rows, so seen < local*0.5 falsely
+	aborts legitimate mass re-import reconciliations (e.g. 42 seen vs 85 local).
+	Guard 2 holds batches above RECONCILE_AUTO_DELETE_THRESHOLD for explicit user
+	confirmation (server_deletions_detected signal)."""
 	if not data_manager.database.is_database_ready():
 		return 0
 
 	var seen_ids = _sync_seen_ids.duplicate()
 
-	# Guard 1: the enumeration must plausibly cover the local platform. A
-	# truncated/failed enumeration looks exactly like a mass server deletion.
 	var local_count = _wait_for_async(func(callback: Callable):
 		MemorySubManager.queue_db_task(
 			func():
@@ -1185,12 +1194,17 @@ func _reconcile_platform_deletions(platform_slug: String) -> int:
 		)
 	, 60000)
 	if local_count == null or not (local_count is int):
-		print("[SyncThread] ERROR: could not count local rows for %s - skipping reconciliation" % platform_slug)
+		push_warning("[SyncThread] ERROR: could not count local rows for %s - skipping reconciliation" % platform_slug)
 		return 0
 	if local_count == 0:
 		return 0
-	if seen_ids.size() < int(ceil(local_count * RECONCILE_MIN_SEEN_FRACTION)):
-		if DEBUG_LOG: print("[SyncThread] Reconciliation aborted for %s: server enumeration (%d) is suspiciously small vs %d local rows - nothing deleted" % [platform_slug, seen_ids.size(), local_count])
+	# Guard 1: server enumeration integrity (collected IDs vs server-reported total).
+	var guard_expected := expected_server_total
+	if guard_expected < 0:
+		# Fallback for callers without a server-reported total: legacy check.
+		guard_expected = local_count
+	if guard_expected > 0 and seen_ids.size() < int(ceil(guard_expected * RECONCILE_MIN_SEEN_FRACTION)):
+		push_warning("[SyncThread] Reconciliation aborted for %s: collected %d server IDs vs server-reported total %d (likely truncated enumeration) - nothing deleted" % [platform_slug, seen_ids.size(), guard_expected])
 		return 0
 
 	# Dry run: compute the doomed set without deleting anything.
@@ -1249,8 +1263,126 @@ func _find_server_removed_games(platform_slug: String, seen_ids: Array) -> Array
 		db.query_bool_unlocked("INSERT OR IGNORE INTO sync_seen_ids (romm_id) VALUES %s" % placeholders, chunk)
 
 	return db.query_array_unlocked(
-		"SELECT romm_id, cover_url, is_master_entry, siblings FROM games WHERE platform_slug = ? AND romm_id NOT IN (SELECT romm_id FROM sync_seen_ids)",
+		"SELECT romm_id, title, cover_url, is_master_entry, siblings, igdb_id, title_id, save_id, save_usage, has_local_copy, file_path, last_played, play_seconds, is_favorite FROM games WHERE platform_slug = ? AND romm_id NOT IN (SELECT romm_id FROM sync_seen_ids)",
 		[platform_slug])
+
+
+## DB thread (lock + write transaction held by caller). Before doomed rows are
+## deleted, carries their local-only state onto an unambiguous surviving row for
+## the same game on this platform (so re-importing a ROM as a folder with a new
+## romm_id doesn't orphan the user's local download, play history, or favorite).
+## Matching priority per doomed row: non-empty title_id, else igdb_id > 0, else
+## exact lower(title); only applied when that winning tier yields EXACTLY ONE
+## surviving target row (never guesses between multiple variants). Disk files
+## are never moved or deleted. Returns number of surviving rows updated.
+func _carry_over_doomed_local_state(platform_slug: String, doomed: Array, doomed_id_set: Dictionary, db) -> int:
+	if doomed.is_empty():
+		return 0
+	var survivor_rows: Array = db.query_array_unlocked(
+		"SELECT romm_id, title, title_id, igdb_id, has_local_copy, file_path, last_played, play_seconds, is_favorite, save_id, save_usage FROM games WHERE platform_slug = ?",
+		[platform_slug])
+
+	var by_tid: Dictionary = {}
+	var by_igdb: Dictionary = {}
+	var by_title: Dictionary = {}
+	for s in survivor_rows:
+		var sid := int(s.get("romm_id", 0))
+		if sid == 0 or doomed_id_set.has(sid):
+			continue
+		var tid := str(s.get("title_id", "")).to_upper()
+		if tid != "":
+			if not by_tid.has(tid):
+				by_tid[tid] = []
+			by_tid[tid].append(s)
+		var igdb := int(s.get("igdb_id", 0))
+		if igdb > 0:
+			var ik := str(igdb)
+			if not by_igdb.has(ik):
+				by_igdb[ik] = []
+			by_igdb[ik].append(s)
+		var tkey := str(s.get("title", "")).to_lower().strip_edges()
+		if tkey != "":
+			if not by_title.has(tkey):
+				by_title[tkey] = []
+			by_title[tkey].append(s)
+
+	var carry: Dictionary = {}
+	for row in doomed:
+		var src: Dictionary = row
+		var src_last := str(src.get("last_played", ""))
+		var src_sec := int(src.get("play_seconds", 0))
+		var src_fav := int(src.get("is_favorite", 0)) == 1
+		var src_local := int(src.get("has_local_copy", 0)) == 1 and str(src.get("file_path", "")) != ""
+		var src_tid := str(src.get("title_id", ""))
+		var src_save_id := str(src.get("save_id", ""))
+		if not (src_last != "" or src_sec > 0 or src_fav or src_local or src_tid != "" or src_save_id != ""):
+			continue
+
+		var candidates: Array = []
+		if src_tid != "" and by_tid.has(src_tid.to_upper()):
+			candidates = by_tid[src_tid.to_upper()]
+		if candidates.is_empty() and int(src.get("igdb_id", 0)) > 0 and by_igdb.has(str(int(src.get("igdb_id", 0)))):
+			candidates = by_igdb[str(int(src.get("igdb_id", 0)))]
+		if candidates.is_empty():
+			var src_title := str(src.get("title", "")).to_lower().strip_edges()
+			if src_title != "" and by_title.has(src_title):
+				candidates = by_title[src_title]
+		# Only carry onto an unambiguous single surviving match.
+		if candidates.size() != 1:
+			continue
+		var target: Dictionary = candidates[0]
+		var target_id := int(target.get("romm_id", 0))
+		if target_id == 0:
+			continue
+		if not carry.has(target_id):
+			carry[target_id] = {
+				"last_played": str(target.get("last_played", "")),
+				"play_seconds": int(target.get("play_seconds", 0)),
+				"is_favorite": int(target.get("is_favorite", 0)) == 1,
+				"title_id": str(target.get("title_id", "")),
+				"save_id": str(target.get("save_id", "")),
+				"save_usage": str(target.get("save_usage", "")),
+				"local_file_path": "",
+				"target_had_local": int(target.get("has_local_copy", 0)) == 1,
+			}
+		var acc: Dictionary = carry[target_id]
+		if src_last != "" and str(acc.get("last_played", "")) < src_last:
+			acc["last_played"] = src_last
+		acc["play_seconds"] = maxi(int(acc.get("play_seconds", 0)), src_sec)
+		if src_fav:
+			acc["is_favorite"] = true
+		if str(acc.get("title_id", "")) == "" and src_tid != "":
+			acc["title_id"] = src_tid
+		if str(acc.get("save_id", "")) == "" and src_save_id != "":
+			acc["save_id"] = src_save_id
+			acc["save_usage"] = str(src.get("save_usage", ""))
+		# Attach a still-present local loose/container file when the target has
+		# no local copy yet (lets an existing .nsp keep launching on the new row).
+		if str(acc.get("local_file_path", "")) == "" and not bool(acc.get("target_had_local", false)) and src_local:
+			var src_path := str(src.get("file_path", ""))
+			if FSM.file_exists(src_path):
+				acc["local_file_path"] = src_path
+
+	var updated_targets := 0
+	for target_id in carry.keys():
+		var acc: Dictionary = carry[target_id]
+		var sql := "UPDATE games SET last_played = ?, play_seconds = ?, is_favorite = ?, title_id = ?, save_id = ?, save_usage = ?"
+		var bindings: Array = [
+			acc.get("last_played", ""),
+			int(acc.get("play_seconds", 0)),
+			1 if bool(acc.get("is_favorite", false)) else 0,
+			str(acc.get("title_id", "")),
+			str(acc.get("save_id", "")),
+			str(acc.get("save_usage", "")),
+		]
+		if str(acc.get("local_file_path", "")) != "":
+			sql += ", has_local_copy = 1, file_path = ?"
+			bindings.append(str(acc.get("local_file_path", "")))
+		sql += " WHERE romm_id = ?"
+		bindings.append(int(target_id))
+		if db.query_bool_unlocked(sql, bindings):
+			updated_targets += 1
+	return updated_targets
 
 
 func _queue_reconciliation_commit(platform_slug: String, doomed: Array, on_done: Callable = Callable()) -> void:
@@ -1271,7 +1403,12 @@ func _queue_reconciliation_commit(platform_slug: String, doomed: Array, on_done:
 				return
 			var count: int = info.get("count", 0)
 			if count > 0:
-				_cleanup_reconciled_games(platform_slug, count, info.get("cover_urls", []))
+				_cleanup_reconciled_games(platform_slug, count, info.get("cover_urls", []), int(info.get("carried_count", 0)))
+				# Notify Library/Collection/Home grids so removed cards disappear
+				# immediately (both auto-committed and user-confirmed batches) —
+				# previously nothing emitted here so stale cards stayed on screen
+				# until a manual refresh.
+				data_manager.games_removed.emit(platform_slug)
 			if on_done.is_valid():
 				on_done.call(count)
 	)
@@ -1327,6 +1464,10 @@ func _delete_server_removed_games(platform_slug: String, doomed: Array) -> Dicti
 	var doomed_id_set := {}
 	for row in doomed:
 		doomed_id_set[int(row.get("romm_id", 0))] = true
+
+	# Carry local downloads/play history/favorites onto matching surviving
+	# replacement rows inside this same transaction before deleting doomed rows.
+	var carried_count := _carry_over_doomed_local_state(platform_slug, doomed, doomed_id_set, db)
 
 	# Re-fold sibling groups whose master is being deleted.
 	for row in doomed:
@@ -1463,10 +1604,10 @@ func _delete_server_removed_games(platform_slug: String, doomed: Array) -> Dicti
 			cover_urls.append(url)
 
 	db.finish_write_transaction_unlocked(true)
-	return {"count": doomed.size(), "cover_urls": cover_urls}
+	return {"count": doomed.size(), "cover_urls": cover_urls, "carried_count": carried_count}
 
 
-func _cleanup_reconciled_games(platform_slug: String, count: int, cover_urls: Array) -> void:
+func _cleanup_reconciled_games(platform_slug: String, count: int, cover_urls: Array, carried_count: int = 0) -> void:
 	"""Main thread: delete cover cache files orphaned by reconciliation and
 	refresh cached counts. Local ROM files are intentionally left on disk."""
 	data_manager.database.invalidate_downloaded_games_count_cache()
@@ -1476,7 +1617,7 @@ func _cleanup_reconciled_games(platform_slug: String, count: int, cover_urls: Ar
 		if FSM.file_exists(cache_path):
 			if FSM.delete_file(cache_path):
 				covers_deleted += 1
-	if DEBUG_LOG: print("[Sync] Reconciled %s: removed %d server-deleted games (%d covers deleted)" % [platform_slug, count, covers_deleted])
+	print("[Sync] Reconciled %s: removed %d server-deleted games (%d covers deleted, local state carried to %d replacement rows)" % [platform_slug, count, covers_deleted, carried_count])
 
 
 func _lookup_platform_id_sync(platform_slug: String) -> int:
@@ -2343,6 +2484,18 @@ func _create_game_from_data(data: Dictionary, platform_slug: String) -> GameReso
 		push_error("[SyncManager] Rejected unsafe file name from server for game " + game.title + ": '" + str(data.get("fs_name", "")) + "'")
 	game.file_path = str(data.get("full_path", ""))
 	game.file_size = data.get("fs_size_bytes", 0)
+	game.rom_files = SwitchPack.build_rom_files_index(data)
+	# RomM provides base-normalized Switch title_id/save_target even for folder
+	# packs (update/DLC containers share the base save identity). Persist it so
+	# save sync and port matching work before any local Sigil extraction.
+	if game.platform_slug == "switch":
+		var srv_tid := str(data.get("title_id", ""))
+		if srv_tid != "" and srv_tid != "<null>" and srv_tid != "None":
+			game.title_id = srv_tid.to_upper()
+			var srv_save := str(data.get("save_target", ""))
+			game.save_id = srv_save.to_upper() if srv_save != "" and srv_save != "<null>" and srv_save != "None" else game.title_id
+			var srv_layout := str(data.get("save_target_layout", ""))
+			game.save_usage = srv_layout if srv_layout != "" and srv_layout != "<null>" and srv_layout != "None" else "folder-exact"
 	game.has_local_copy = false
 	game.last_updated = str(data.get("updated_at", ""))
 	game.description = str(data.get("summary", ""))
@@ -2614,8 +2767,8 @@ func _build_insert_query(game: GameResource, existing_row: Dictionary = {}) -> D
 		(id, romm_id, title, platform, platform_slug, cover_url, cover_path,
 		 cover_primary_color, cover_secondary_color, cover_tertiary_color, cover_colors_version,
 		 file_name, file_path, file_size, has_local_copy, last_updated,
-		 description, genres, rating, release_date, siblings, selected_sibling_id, is_master_entry, downloaded_sibling_ids, has_cover_art, last_played, play_seconds, title_id, save_id, save_usage, cover_group_id, cover_group_master, igdb_metadata, igdb_id, provider_ids, m3u_path, status, now_playing, backlogged, hidden, is_favorite, unwrapped, hidden_from_home, screenshots, manuals, sha1_hash, sha256_hash, crc_hash)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 description, genres, rating, release_date, siblings, selected_sibling_id, is_master_entry, downloaded_sibling_ids, has_cover_art, last_played, play_seconds, title_id, save_id, save_usage, cover_group_id, cover_group_master, igdb_metadata, igdb_id, provider_ids, m3u_path, status, now_playing, backlogged, hidden, is_favorite, unwrapped, hidden_from_home, screenshots, manuals, sha1_hash, sha256_hash, crc_hash, rom_files)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	"""
 
 	var bindings = [
@@ -2666,7 +2819,8 @@ func _build_insert_query(game: GameResource, existing_row: Dictionary = {}) -> D
 		JSON.stringify(game.manual_entries),
 		game.sha1_hash,
 		game.sha256_hash,
-		game.crc_hash
+		game.crc_hash,
+		JSON.stringify(game.rom_files)
 	]
 
 	return {"query": query, "bindings": bindings}

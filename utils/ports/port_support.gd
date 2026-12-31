@@ -308,37 +308,43 @@ static func substitute_placeholders(text: String, replacements: Dictionary) -> S
 	return out
 
 
-static func strip_unresolved_optional_args(args: Array, supplied_input_ids: Array) -> Array:
-	"""Drop {input:<id>} tokens and their adjacent flag argument when the input
-	is not supplied (optional DLC/update/key slots left unset), matching the
-	upstream unresolved-input rule."""
+static func strip_unresolved_optional_args(args: Array, supplied_input_ids: Array, required_input_ids: Array = []) -> Array:
+	"""Drop {input:<id>} tokens and their adjacent bare flag argument when the
+	input is not supplied (optional DLC/update/key slots left unset), matching
+	the upstream unresolved-input rule. Inline tokens ("--flag={input:x}") drop
+	ONLY themselves — never popping an earlier flag — and IDs listed in
+	required_input_ids are never stripped."""
 	var optional_tokens := {}
 	for i in range(args.size()):
 		var a := str(args[i])
-		var start := a.find("{input:")
-		if start < 0:
-			continue
-		var end := a.find("}", start)
-		if end < 0:
-			continue
-		var iid := a.substr(start + 7, end - start - 7)
-		if supplied_input_ids.has(iid):
-			continue
-		optional_tokens[i] = true
+		var search_from := 0
+		while true:
+			var start := a.find("{input:", search_from)
+			if start < 0:
+				break
+			var end := a.find("}", start)
+			if end < 0:
+				break
+			var iid := a.substr(start + 7, end - start - 7)
+			search_from = end + 1
+			if supplied_input_ids.has(iid) or required_input_ids.has(iid):
+				continue
+			optional_tokens[i] = true
+			break
 	var out: Array = []
-	var skip_next := false
 	for i in range(args.size()):
-		if skip_next:
-			skip_next = false
-			continue
 		if optional_tokens.has(i):
-			# If the unresolved token is a flag value ("--dlc={input:dlc}"), only
-			# this token goes. If it is a value following a flag ("--dlc",
-			# "{input:dlc}"), drop the flag token too.
-			if i > 0 and not out.is_empty() and str(args[i - 1]).begins_with("-"):
-				out.pop_back()
+			var a := str(args[i])
+			var eq_pos := a.find("=")
+			var tok_pos := a.find("{input:")
+			var is_inline_value := eq_pos >= 0 and eq_pos < tok_pos
+			# Bare value following a bare flag ("--dlc", "{input:dlc}") also drops
+			# that flag — only when it wasn't itself an unstripped placeholder.
+			if not is_inline_value and i > 0 and not out.is_empty() and not optional_tokens.has(i - 1):
+				var prev_raw := str(args[i - 1])
+				if prev_raw.begins_with("-") and not prev_raw.contains("=") and str(out[out.size() - 1]) == prev_raw:
+					out.pop_back()
 			continue
-		skip_next = false
 		out.append(args[i])
 	return out
 
@@ -387,10 +393,16 @@ static func build_launch_args(build: Dictionary, provisioned: Dictionary, instal
 					flag_args.append(rom_path)
 			"positional":
 				positional_args.append(rom_path)
+	var required_ids: Array = []
+	for input in build.get("inputs", build.get("match_inputs", [])):
+		if input is Dictionary and not bool(input.get("optional", false)):
+			var iid := str(input.get("id", ""))
+			if iid != "" and not required_ids.has(iid):
+				required_ids.append(iid)
 	var final_args: Array = [exe_path]
 	final_args.append_array(build.get("inner_appimage_args", []))
 	final_args.append_array(positional_args)
-	final_args.append_array(strip_unresolved_optional_args(resolved_args, supplied_ids))
+	final_args.append_array(strip_unresolved_optional_args(resolved_args, supplied_ids, required_ids))
 	final_args.append_array(flag_args)
 	return final_args
 

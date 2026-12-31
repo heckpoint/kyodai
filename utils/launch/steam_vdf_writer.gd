@@ -344,7 +344,9 @@ static func copy_artwork_to_steam(steam_path: String, app_id: int, cover_path: S
 			push_error("[SteamVDF] Failed to create grid directory: " + grid_path)
 			return false
 	
-	var app_id_str := str(app_id)
+	# Steam grid artwork filenames always use unsigned decimal AppIDs, even when
+	# appid was read back from VDF as a signed negative INT32.
+	var app_id_str := str(app_id & 0xFFFFFFFF)
 	
 	# Read file bytes and detect format
 	var bytes := FSM.read_file_bytes(cover_path)
@@ -425,6 +427,20 @@ static func copy_artwork_to_steam(steam_path: String, app_id: int, cover_path: S
 ## Shared helper: add a downloaded game to Steam as a non-Steam game.
 ## This method is used by HomeView and LibraryView so the logic lives in one place.
 static func add_game(game: GameResource) -> void:
+	if game == null:
+		return
+	_add_with_launch_options(game, "--headless -- " + HeadlessLaunchRunner.ARG_LAUNCH + " " + str(game.romm_id), "", true)
+
+
+## Adds an installed native port/recomp to Steam as a non-Steam game, using the
+## same Kyodai headless companion (save sync + setup) and cover art pipeline.
+static func add_port_game(game: GameResource) -> void:
+	if game == null or game.source != "port" or str(game.port_id) == "":
+		return
+	_add_with_launch_options(game, "--headless -- " + HeadlessLaunchRunner.ARG_LAUNCH_PORT + " " + str(game.port_id), "", false)
+
+
+static func _add_with_launch_options(game: GameResource, launch_options: String, name_override: String = "", check_variant_download: bool = true) -> void:
 	var steam_folder_setting = DataManager.get_setting("steam_folder")
 	if not steam_folder_setting or steam_folder_setting.value.is_empty():
 		SystemManager.notifications.show_notification("Steam folder not configured", SystemManager.notifications.Type.WARNING)
@@ -441,25 +457,30 @@ static func add_game(game: GameResource) -> void:
 	
 	SystemManager.notifications.show_notification("Adding " + game.title + " to Steam...", SystemManager.notifications.Type.INFO)
 
-	if not game.is_active_variant_downloaded():
+	if check_variant_download and not game.is_active_variant_downloaded():
 		SystemManager.notifications.show_notification(game.title + " is not downloaded - download it before adding to Steam", SystemManager.notifications.Type.ERROR)
+		if SystemManager.audio:
+			SystemManager.audio.play_sfx("error")
+		return
+	if not check_variant_download and (not (SystemManager.platform.is_windows() or SystemManager.platform.is_linux()) or not LaunchManager.ports.is_port_installed(str(game.port_id))):
+		SystemManager.notifications.show_notification(game.title + " is not installed - install it in Kyodai before adding to Steam", SystemManager.notifications.Type.ERROR)
 		if SystemManager.audio:
 			SystemManager.audio.play_sfx("error")
 		return
 
 	# The shortcut targets Kyodai itself in headless companion mode: the
-	# subprocess performs pre/post-launch save sync around the emulator, so
+	# subprocess performs pre/post-launch save sync around the game/port, so
 	# Steam launches keep save sync. See HeadlessLaunchRunner.
 	var kyodai_exe: String = SystemManager.filesystem.resolve_native_path(OS.get_executable_path())
 	var full_command: String = "\"" + kyodai_exe + "\""
 	var working_dir: String = kyodai_exe.get_base_dir()
 
 	var game_data := {
-		"name": game.title,
+		"name": name_override if name_override != "" else game.title,
 		"exe": full_command,
 		"start_dir": working_dir,
 		"icon": "",
-		"launch_options": "--headless -- " + HeadlessLaunchRunner.ARG_LAUNCH + " " + str(game.romm_id),
+		"launch_options": launch_options,
 		"last_play_time": 0,
 		"cover_path": ""
 	}
@@ -496,6 +517,16 @@ static func add_game(game: GameResource) -> void:
 	else:
 		_write_game_to_steam(game, steam_path, game_data)
 
+static func _shortcut_matches_target(launch_options: String, is_port: bool, port_id: String, romm_id: int) -> bool:
+	var flag := HeadlessLaunchRunner.ARG_LAUNCH_PORT if is_port else HeadlessLaunchRunner.ARG_LAUNCH
+	var want := port_id if is_port else str(romm_id)
+	var tokens := launch_options.split(" ", false)
+	for i in range(tokens.size() - 1):
+		if tokens[i] == flag and tokens[i + 1] == want:
+			return true
+	return false
+
+
 ## Writes the shortcut entry and artwork after cover resolution. Runs on the
 ## main thread (directly, or from the cover download callback).
 static func _write_game_to_steam(game: GameResource, steam_path: String, game_data: Dictionary) -> void:
@@ -527,31 +558,117 @@ static func _write_game_to_steam(game: GameResource, steam_path: String, game_da
 		shortcuts["shortcuts"] = {}
 
 	var cover_path: String = game_data.get("cover_path", "")
+	var app_name := str(game_data.get("name", game.title))
 
 	var shortcuts_list = shortcuts["shortcuts"]
+	var launch_opts := str(game_data.get("launch_options", ""))
+
+	# Update an existing shortcut for the same target in place (matched by our
+	# launch flag + id, even if Exe path or LaunchOptions changed since last add).
+	var is_port_target := game.source == "port"
 	for key in shortcuts_list.keys():
-		var entry = shortcuts_list[key]
-		if entry is Dictionary and entry.get("AppName", "") == game.title:
-			# Already present - but the shortcut existing says nothing about
-			# the artwork, so refresh it if we have a cover
-			var art_note := ""
-			if not cover_path.is_empty():
-				var existing_app_id: int = generate_app_id(_extract_exe_path(game_data.exe), game.title).app_id_32
-				if copy_artwork_to_steam(steam_path, existing_app_id, cover_path, user_id):
-					art_note = " (artwork refreshed)"
-				else:
-					art_note = " (artwork failed)"
-			SystemManager.notifications.show_notification(game.title + " is already in Steam" + art_note, SystemManager.notifications.Type.WARNING)
+		var entry_v = shortcuts_list[key]
+		if not (entry_v is Dictionary):
+			continue
+		if not _shortcut_matches_target(str(entry_v.get("LaunchOptions", "")), is_port_target, str(game.port_id), int(game.romm_id)):
+			continue
+		var entry: Dictionary = (entry_v as Dictionary).duplicate(true)
+		var old_app_id: int = int(entry.get("appid", 0)) & 0xFFFFFFFF
+		entry["Exe"] = game_data.get("exe", "")
+		entry["StartDir"] = game_data.get("start_dir", "")
+		entry["LaunchOptions"] = launch_opts
+		var entry_app_name := str(entry.get("AppName", "")).strip_edges()
+		if entry_app_name == "":
+			entry_app_name = game.title
+		entry["AppName"] = entry_app_name
+		var new_app_id: int = int(generate_app_id(_extract_exe_path(str(entry["Exe"])), entry_app_name).app_id_32)
+		entry["appid"] = new_app_id
+		shortcuts_list[key] = entry
+
+		if not write_vdf(shortcuts_path, shortcuts):
+			SystemManager.notifications.show_notification("Failed to update Steam shortcut for " + entry_app_name, SystemManager.notifications.Type.ERROR)
 			if SystemManager.audio:
 				SystemManager.audio.play_sfx("error")
 			return
+
+		var updated_art_ok := true
+		if not cover_path.is_empty():
+			updated_art_ok = copy_artwork_to_steam(steam_path, new_app_id, cover_path, user_id)
+
+		# Remove orphaned artwork for the previous AppID if unused by other rows.
+		if old_app_id != new_app_id:
+			var old_in_use := false
+			for other_k in shortcuts_list.keys():
+				var other_e = shortcuts_list[other_k]
+				if other_e is Dictionary and (int(other_e.get("appid", 0)) & 0xFFFFFFFF) == old_app_id:
+					old_in_use = true
+					break
+			if not old_in_use:
+				var grid_dir := get_steam_grid_path(steam_path, user_id)
+				if grid_dir != "":
+					var old_p := grid_dir.path_join(str(old_app_id) + "p.png")
+					var old_b := grid_dir.path_join(str(old_app_id) + ".png")
+					if FSM.file_exists(old_p):
+						FSM.delete_file(old_p)
+					if FSM.file_exists(old_b):
+						FSM.delete_file(old_b)
+
+		var upd_notes: Array[String] = []
+		if user_ids.size() > 1:
+			upd_notes.append("used Steam account " + user_id + " (multiple accounts found)")
+		if _is_steam_running():
+			upd_notes.append("Steam is running - restart it for changes to appear")
+		else:
+			upd_notes.append("restart Steam to see it")
+
+		if updated_art_ok:
+			SystemManager.notifications.show_notification(entry_app_name + " updated in Steam (" + "; ".join(upd_notes) + ")", SystemManager.notifications.Type.SUCCESS)
+			if SystemManager.audio:
+				SystemManager.audio.play_sfx("affirm_00")
+		else:
+			SystemManager.notifications.show_notification(entry_app_name + " updated in Steam, but artwork failed - re-run Add to Steam once the cover is available", SystemManager.notifications.Type.ERROR)
+			if SystemManager.audio:
+				SystemManager.audio.play_sfx("error")
+		return
+
+	var find_entry_state := func(name: String) -> int:
+		for key in shortcuts_list.keys():
+			var e = shortcuts_list[key]
+			if e is Dictionary and str(e.get("AppName", "")) == name:
+				if not is_port_target:
+					return 1
+				return 1 if str(e.get("LaunchOptions", "")) == launch_opts else -1
+		return 0
+
+	# For ports, avoid colliding with an unrelated shortcut that happens to share
+	# the same title but launches a different target (e.g. a same-titled library ROM).
+	if game.source == "port" and find_entry_state.call(app_name) == -1:
+		app_name = game.title + " (Port)"
+		if find_entry_state.call(app_name) != 0:
+			app_name = game.title + " (" + str(game.port_id) + ")"
+		game_data["name"] = app_name
+
+	if find_entry_state.call(app_name) != 0:
+		# Already present - but the shortcut existing says nothing about
+		# the artwork, so refresh it if we have a cover
+		var art_note := ""
+		if not cover_path.is_empty():
+			var existing_app_id: int = generate_app_id(_extract_exe_path(game_data.exe), app_name).app_id_32
+			if copy_artwork_to_steam(steam_path, existing_app_id, cover_path, user_id):
+				art_note = " (artwork refreshed)"
+			else:
+				art_note = " (artwork failed)"
+		SystemManager.notifications.show_notification(app_name + " is already in Steam" + art_note, SystemManager.notifications.Type.WARNING)
+		if SystemManager.audio:
+			SystemManager.audio.play_sfx("error")
+		return
 
 	var result = add_shortcut(shortcuts, game_data)
 	shortcuts = result.shortcuts
 	var app_id = result.app_id
 
 	if not write_vdf(shortcuts_path, shortcuts):
-		SystemManager.notifications.show_notification("Failed to add " + game.title + " to Steam", SystemManager.notifications.Type.ERROR)
+		SystemManager.notifications.show_notification("Failed to add " + app_name + " to Steam", SystemManager.notifications.Type.ERROR)
 		if SystemManager.audio:
 			SystemManager.audio.play_sfx("error")
 		return
@@ -569,10 +686,10 @@ static func _write_game_to_steam(game: GameResource, steam_path: String, game_da
 		notes.append("restart Steam to see it")
 
 	if artwork_ok:
-		SystemManager.notifications.show_notification(game.title + " added to Steam! (" + "; ".join(notes) + ")", SystemManager.notifications.Type.SUCCESS)
+		SystemManager.notifications.show_notification(app_name + " added to Steam! (" + "; ".join(notes) + ")", SystemManager.notifications.Type.SUCCESS)
 		if SystemManager.audio:
 			SystemManager.audio.play_sfx("affirm_00")
 	else:
-		SystemManager.notifications.show_notification(game.title + " added to Steam, but artwork failed - re-run Add to Steam once the cover is available", SystemManager.notifications.Type.ERROR)
+		SystemManager.notifications.show_notification(app_name + " added to Steam, but artwork failed - re-run Add to Steam once the cover is available", SystemManager.notifications.Type.ERROR)
 		if SystemManager.audio:
 			SystemManager.audio.play_sfx("error")

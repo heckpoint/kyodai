@@ -4,6 +4,7 @@ class_name LaunchIntentSubManager
 ## GameResource -> LaunchIntent transformation
 
 const FSM = preload("res://managers/system_manager/filesystem_sub_manager.gd")
+const SwitchPack = preload("res://utils/roms/switch_pack_resolver.gd")
 
 var launch_manager: Node
 
@@ -108,7 +109,14 @@ func create_launch_intent(game: GameResource, rom_path_override: String = "") ->
 		else:
 			# Fallback: construct path from components (for legacy or if file_path not set)
 			intent.rom_path = FSM.join_paths(root_path, game.platform_slug, active_file_name)
-	
+
+	# Switch pack guard: Eden must receive a single base container file, never a
+	# pack directory (covers headless/Steam shortcuts and shuffler callers).
+	if game.platform_slug == "switch" and intent.rom_path != "" and FSM.dir_exists(intent.rom_path):
+		var pack_base := SwitchPack.resolve_base_container(intent.rom_path, game.rom_files)
+		if pack_base != "":
+			intent.rom_path = pack_base
+
 	intent.platform_slug = game.platform_slug
 	
 	# Resolve emulator

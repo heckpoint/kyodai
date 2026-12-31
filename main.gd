@@ -78,6 +78,14 @@ func _ready():
 		headless_runner.run(headless_romm_id)
 		return
 
+	# Native port/recomp Steam shortcut companion mode (--kyodai-launch-port).
+	var headless_port_id := HeadlessLaunchRunner.parse_launch_port_id()
+	if headless_port_id != "":
+		var headless_port_runner := HeadlessLaunchRunner.new()
+		add_child(headless_port_runner)
+		headless_port_runner.run_port(headless_port_id)
+		return
+
 	# Disable automatic quit so we can free the scene tree before the rendering
 	# server shuts down. Without this, get_tree().quit() exits without destroying
 	# nodes, which causes CanvasItem/Texture RID leaks.

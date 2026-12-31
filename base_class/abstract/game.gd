@@ -138,6 +138,11 @@ var port_entry: Dictionary = {}
 ## PortRomMatcher to find a compatible dump even inside .zip/.7z/multi-file ROMs.
 var rom_hash_entries: Array[Dictionary] = []
 
+## Persisted RomM per-ROM file manifest for folder/multi-file ROMs (Switch file
+## packs). Each entry: {id (RomFile.id), file_name, rel_dir, rel_path, category,
+## role_class, is_top_level, size}. Empty for legacy loose single-file ROMs.
+@export var rom_files: Array = []
+
 ## Transient: RomM's own "main sibling" flag for this rom (rom_user.is_main_sibling),
 ## captured during sync to pick the canonical master entry for a sibling group.
 var romm_is_main_sibling: bool = false

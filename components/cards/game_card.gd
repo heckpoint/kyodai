@@ -1269,15 +1269,17 @@ func _on_card_pressed():
 		var root_folder = DataManager.get_setting("games_root_folder") if DataManager else null
 		var root_path: String = root_folder.value if root_folder else ""
 		if active_id != game.romm_id:
-			# Sibling selected: check its own file, not the main entry's path
+			# Sibling selected: check its own file/folder, not the main entry's path
 			if root_path != "":
-				present = FSM.file_exists(game.get_sibling_file_path(active_id, root_path))
+				var sib_path := game.get_sibling_file_path(active_id, root_path)
+				present = FSM.file_exists(sib_path) or FSM.dir_exists(sib_path)
 		elif game.file_path != "" and (FSM.dir_exists(game.file_path) or FSM.file_exists(game.file_path)):
 			present = true
 		else:
 			if root_path != "":
 				var active_file_name = game.get_active_file_name()
-				present = FSM.file_exists(FSM.join_paths(root_path, game.platform_slug, active_file_name))
+				var fallback_path := FSM.join_paths(root_path, game.platform_slug, active_file_name)
+				present = FSM.file_exists(fallback_path) or FSM.dir_exists(fallback_path)
 		if not present:
 			if SystemManager.notifications:
 				SystemManager.notifications.show_notification("File not found - redownloading", SystemManager.notifications.Type.WARNING)
