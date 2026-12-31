@@ -231,4 +231,4 @@ func _matches_metadata_filters(game: GameResource) -> bool:
 func _on_modal_item_selected(item_id: String, context: Dictionary) -> void:
 	if not UIManager.is_current_view(view_name):
 		return
-	LaunchManager.ports.handle_context_action(item_id, context)
+	await LaunchManager.ports.handle_context_action(item_id, context)

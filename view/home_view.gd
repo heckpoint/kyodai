@@ -751,7 +751,7 @@ func _on_modal_item_selected(item_id: String, context: Dictionary):
 	# Only handle modal actions if this view is currently active
 	if not UIManager.is_current_view(view_name):
 		return
-	if LaunchManager.ports.handle_context_action(item_id, context):
+	if await LaunchManager.ports.handle_context_action(item_id, context):
 		return
 
 	var romm_id = context.get("romm_id", 0)

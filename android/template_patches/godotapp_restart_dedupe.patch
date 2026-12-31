@@ -1,6 +1,6 @@
 --- src/main/java/com/godot/game/GodotApp.java
 +++ src/main/java/com/godot/game/GodotApp.java
-@@ -80,6 +80,19 @@
+@@ -85,6 +85,21 @@
  
  	@Override
  	public void onCreate(Bundle savedInstanceState) {
@@ -15,6 +15,10 @@
 +			finish();
 +			return;
 +		}
- 		// kyodai_restart_dedupe: if AMS already relaunched the foreground
- 		// activity after a watchdog process restart, cancel the backup alarm so
- 		// it cannot create a second activity and destroy the fresh SurfaceView.
++		// kyodai_restart_dedupe: if AMS already relaunched the foreground
++		// activity after a watchdog process restart, cancel the backup alarm so
++		// it cannot create a second activity and destroy the fresh SurfaceView.
++		KyodaiBridgePlugin.cancelPendingRestart(this);
+ 		SplashScreen splashScreen = SplashScreen.installSplashScreen(this);
+ 		EdgeToEdge.enable(this);
+ 		super.onCreate(savedInstanceState);
