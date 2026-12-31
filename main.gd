@@ -46,6 +46,8 @@ var _prev_max_fps: int = 0
 ## gated by this is idempotent, so it only needs to run once per burst.
 const RESUME_HEAVY_DEBOUNCE_MS: int = 1000
 var _last_resume_heavy_ms: int = -1
+var _shutdown_cleanup_done: bool = false
+var _shutdown_requested: bool = false
 
 
 func _enter_tree():
@@ -59,6 +61,9 @@ func _enter_tree():
 	# every one of them. SystemManager.display.reapply_power_mode() restores
 	# the configured pacing once the home grid has settled.
 	OS.low_processor_usage_mode = false
+
+	if HeadlessLaunchRunner.is_active():
+		return
 
 	# Kick the settings dialog script load immediately: its deep preload chain
 	# takes ~500ms on the loader thread, so starting here (instead of in
@@ -860,19 +865,7 @@ func _notification(what: int) -> void:
 			DataManager.save_settings()
 		if DEBUG_LOG: print("[Main] save_settings elapsed_us=", Time.get_ticks_usec() - settings_save_start_us)
 
-		# Pre-clean heavy resources and background work before freeing the tree.
-		# This reduces the number of synchronous RenderingServer.free_rid() calls
-		# and thread-join waits during root teardown.
-		_pre_shutdown_cleanup()
-
-		# The OS asked us to close. Free the entire scene tree now so all node
-		# RIDs are released before the rendering server finalizes, then quit.
-		# auto_accept_quit is disabled in _ready(), so the default quit() is
-		# suppressed and we take over the shutdown sequence.
-		var tree = get_tree()
-		if tree:
-			tree.root.queue_free()
-			call_deferred("_deferred_quit")
+		request_shutdown(0)
 
 		if DEBUG_LOG: print("[Main] NOTIFICATION_WM_CLOSE_REQUEST total elapsed_us=", Time.get_ticks_usec() - close_start_us)
 		return
@@ -938,12 +931,19 @@ func _notification(what: int) -> void:
 			SystemManager.notifications.dismiss_all_notifications()
 			print("[Main] Dismissed all notifications after resume")
 
-func _pre_shutdown_cleanup() -> void:
-	"""Release heavy resources and stop background work before the tree is freed.
+func request_shutdown(exit_code: int = 0) -> void:
+	if _shutdown_requested:
+		return
+	_shutdown_requested = true
+	_pre_shutdown_cleanup()
+	var tree := get_tree()
+	if tree:
+		tree.quit(exit_code)
 
-	Doing this before tree.root.queue_free() reduces the synchronous work done
-	during node teardown, which is the main source of slow app shutdown.
-	"""
+func _pre_shutdown_cleanup() -> void:
+	if _shutdown_cleanup_done:
+		return
+	_shutdown_cleanup_done = true
 	var cleanup_start_us := Time.get_ticks_usec()
 	print("[Main] Pre-shutdown cleanup starting")
 
@@ -971,7 +971,7 @@ func _pre_shutdown_cleanup() -> void:
 
 	# Release card pools, overlays, pending image work, and static caches.
 	# Shared with the launch-hibernation trim so pooled cards (and their
-	# RenderingServer items) are freed before the root is queue_freed.
+	# RenderingServer items) are freed before scene-tree teardown.
 	_release_heavy_resources("shutdown")
 
 	# Stop all background worker threads (DB, image, download, extraction, OS execute).
@@ -982,11 +982,6 @@ func _pre_shutdown_cleanup() -> void:
 	if DEBUG_LOG: print("[Main] memory shutdown elapsed_us=", Time.get_ticks_usec() - memory_start_us)
 
 	if DEBUG_LOG: print("[Main] Pre-shutdown cleanup elapsed_us=", Time.get_ticks_usec() - cleanup_start_us)
-
-func _deferred_quit() -> void:
-	var tree = get_tree()
-	if tree:
-		tree.quit()
 
 # ==================== LAUNCH HIBERNATION ====================
 

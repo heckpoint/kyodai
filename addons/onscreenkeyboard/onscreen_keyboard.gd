@@ -99,6 +99,10 @@ const PREDEFINED_ICONS := {
 ###########################
 
 func _enter_tree():
+	if HeadlessLaunchRunner.is_active():
+		hide()
+		return
+
 	if not get_tree().get_root().size_changed.is_connected(size_changed):
 		get_tree().get_root().size_changed.connect(size_changed)
 	
@@ -346,6 +350,7 @@ func _init_keyboard():
 		if custom_layout_file == null:
 			var default_layout = preload("default_layout.gd").new()
 			_create_keyboard(default_layout.data)
+			default_layout.free()
 		else:
 			_create_keyboard(_load_json(custom_layout_file))
 

@@ -20,6 +20,8 @@ func _ready():
 	call_deferred("_kick_shader_prewarm")
 
 func _kick_shader_prewarm() -> void:
+	if HeadlessLaunchRunner.is_active():
+		return
 	# Let the autoload chain finish constructing before touching the viewport.
 	await get_tree().process_frame
 	await get_tree().process_frame

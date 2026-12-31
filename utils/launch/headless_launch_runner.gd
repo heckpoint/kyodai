@@ -362,7 +362,11 @@ func _exit(code: int, message: String) -> void:
 		print("[HeadlessLauncher] ", message)
 	else:
 		push_error("[HeadlessLauncher] " + message)
-	get_tree().quit(code)
+	var main_node := get_parent()
+	if main_node and main_node.has_method("request_shutdown"):
+		main_node.call("request_shutdown", code)
+	else:
+		get_tree().quit(code)
 
 func _await_database_ready() -> bool:
 	if DataManager.is_database_ready():

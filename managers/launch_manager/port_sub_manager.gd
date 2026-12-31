@@ -485,6 +485,8 @@ func _load_catalog_threaded() -> void:
 				"ports_by_id": by_id,
 			},
 		func(result):
+			if MemorySubManager.is_shutting_down() or not is_inside_tree():
+				return
 			if result == null or str(result.get("error", "")) != "":
 				push_error("[PortSubManager] " + str(result.get("error", "Catalog worker failed") if result != null else "Catalog worker failed"))
 				_finish_catalog_load([])
@@ -617,6 +619,8 @@ static func _apply_overlay_to_ports(ports_list: Array, overlay_path: String) -> 
 
 
 func refresh_library_match() -> void:
+	if MemorySubManager.is_shutting_down():
+		return
 	if not _manifest_loaded or not DataManager or not DataManager.is_database_ready():
 		return
 	# Coalesce overlapping triggers (manifest load, database_ready, sync_completed)
@@ -635,7 +639,7 @@ func refresh_library_match() -> void:
 		func():
 			return DataManager.database.get_port_match_snapshot(),
 		func(snap):
-			if gen != _match_generation or not is_inside_tree():
+			if MemorySubManager.is_shutting_down() or gen != _match_generation or not is_inside_tree():
 				return
 			if snap == null or not (snap is Dictionary):
 				_match_in_flight = false
@@ -768,7 +772,7 @@ func _compute_catalog_match_worker(ports_list: Array, worker_ctx: Dictionary, db
 ## slices (~3.5 ms/frame) so even ~1,500 eligible ports never block a frame, then
 ## swaps the catalog maps atomically and emits ONE catalog_updated.
 func _apply_catalog_match_result_async(res: Variant, index: Dictionary, facts: Dictionary, gen: int) -> void:
-	if gen != _match_generation or not is_inside_tree():
+	if MemorySubManager.is_shutting_down() or gen != _match_generation or not is_inside_tree():
 		return
 	if res == null or not (res is Dictionary):
 		_match_in_flight = false
@@ -783,7 +787,7 @@ func _apply_catalog_match_result_async(res: Variant, index: Dictionary, facts: D
 	var idx := 0
 	var slice_start := Time.get_ticks_usec()
 	for item in eligible:
-		if gen != _match_generation or not is_inside_tree():
+		if MemorySubManager.is_shutting_down() or gen != _match_generation or not is_inside_tree():
 			_match_in_flight = false
 			return
 		var port: Dictionary = item.get("port", {})
@@ -799,7 +803,7 @@ func _apply_catalog_match_result_async(res: Variant, index: Dictionary, facts: D
 			await get_tree().process_frame
 			slice_start = Time.get_ticks_usec()
 
-	if gen != _match_generation or not is_inside_tree():
+	if MemorySubManager.is_shutting_down() or gen != _match_generation or not is_inside_tree():
 		_match_in_flight = false
 		return
 	_library_index = index

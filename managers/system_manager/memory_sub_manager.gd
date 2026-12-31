@@ -537,10 +537,14 @@ func _exit_tree():
 	shutdown()
 
 func _process(delta):
+	if _exit_flag:
+		return
 	FrameWorkScheduler.drain(delta)
 	_trace_cover_pipeline()
 
 func _run_memory_frame_work(_delta):
+	if _exit_flag:
+		return
 	_drain_mt_callbacks()
 	var high_priority_processed := _drain_hp_callbacks()
 	_process_batches()
@@ -556,6 +560,10 @@ func _drain_mt_callbacks():
 	capped lp queue: these are rare, latency-critical completions (e.g. sync
 	finished) that must not wait behind batched image callbacks."""
 	_mt_callback_mutex.lock()
+	if _exit_flag:
+		_mt_callbacks.clear()
+		_mt_callback_mutex.unlock()
+		return
 	if _mt_callbacks.is_empty():
 		_mt_callback_mutex.unlock()
 		return
@@ -569,6 +577,8 @@ func _drain_mt_callbacks():
 	_mt_callback_mutex.unlock()
 
 	for item in batch:
+		if _exit_flag:
+			break
 		if _callback_has_freed_capture(item.callback):
 			continue
 		if item.callback.is_valid():
@@ -576,6 +586,11 @@ func _drain_mt_callbacks():
 
 func _drain_hp_callbacks() -> int:
 	_lp_callback_mutex.lock()
+	if _exit_flag:
+		_hp_callbacks.clear()
+		_hp_callback_head = 0
+		_lp_callback_mutex.unlock()
+		return 0
 	var backlog := _hp_callbacks.size() - _hp_callback_head
 	if backlog <= 0:
 		if not _hp_callbacks.is_empty():
@@ -603,6 +618,8 @@ func _drain_hp_callbacks() -> int:
 	_lp_callback_mutex.unlock()
 
 	for item in batch:
+		if _exit_flag:
+			break
 		if _callback_has_freed_capture(item.callback):
 			continue
 		if item.callback.is_valid():
@@ -611,6 +628,11 @@ func _drain_hp_callbacks() -> int:
 
 func _drain_lp_callbacks(high_priority_processed: int = 0):
 	_lp_callback_mutex.lock()
+	if _exit_flag:
+		_lp_callbacks.clear()
+		_lp_callback_head = 0
+		_lp_callback_mutex.unlock()
+		return
 	var backlog := _lp_callbacks.size() - _lp_callback_head
 	if backlog <= 0:
 		if not _lp_callbacks.is_empty():
@@ -644,6 +666,8 @@ func _drain_lp_callbacks(high_priority_processed: int = 0):
 	_lp_callback_mutex.unlock()
 
 	for item in batch:
+		if _exit_flag:
+			break
 		if _callback_has_freed_capture(item.callback):
 			continue
 		if item.callback.is_valid():
@@ -897,6 +921,8 @@ static func _os_execute_worker():
 				_instance._lp_callback_mutex.unlock()
 
 func _execute_callback(callback: Callable, result):
+	if _exit_flag:
+		return
 	if _callback_has_freed_capture(callback):
 		return
 	callback.call(result)
@@ -1809,6 +1835,10 @@ static func shutdown():
 	_instance._hp_callback_head = 0
 	_instance._lp_callback_mutex.unlock()
 
+	_instance._mt_callback_mutex.lock()
+	_instance._mt_callbacks.clear()
+	_instance._mt_callback_mutex.unlock()
+
 	# Wake all threads so they can observe the exit flag and terminate.
 	_instance._db_semaphore.post()
 	_instance._extraction_semaphore.post()
@@ -1834,6 +1864,16 @@ static func shutdown():
 		thread.wait_to_finish()
 	if _instance._sync_thread:
 		_instance._sync_thread.wait_to_finish()
+
+	_instance._mt_callback_mutex.lock()
+	_instance._mt_callbacks.clear()
+	_instance._mt_callback_mutex.unlock()
+	_instance._lp_callback_mutex.lock()
+	_instance._lp_callbacks.clear()
+	_instance._lp_callback_head = 0
+	_instance._hp_callbacks.clear()
+	_instance._hp_callback_head = 0
+	_instance._lp_callback_mutex.unlock()
 
 	clear_texture_cache()
 	# Release static caches held by UI components so their Texture/CanvasItem RIDs
