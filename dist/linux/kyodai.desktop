@@ -6,3 +6,5 @@ Exec=Kyodai.x86_64
 Icon=kyodai
 Categories=Game;
 Terminal=false
+StartupNotify=true
+StartupWMClass=kyodai

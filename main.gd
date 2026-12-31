@@ -316,6 +316,10 @@ func _post_ready_startup() -> void:
 	# configured channel; shows a dialog only when a newer release exists.
 	AppUpdateChecker.check_for_updates()
 
+	# AppImage desktop integration: register persistent launcher icon + .desktop
+	# entry pointing at the current APPIMAGE path (no-op outside Linux AppImages).
+	LinuxDesktopIntegration.sync_now.call_deferred()
+
 	# Pre-create the settings dialog in the background so opening it later
 	# (especially the RomM platform cards screen) is instant.
 	var first_run_setting = DataManager.get_setting("first_run_completed")

@@ -1,0 +1,57 @@
+name: Test App Update
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'utils/app_update_checker.gd'
+      - 'utils/desktop_app_updater.gd'
+      - 'utils/linux_desktop_integration.gd'
+      - 'dist/linux/kyodai.desktop'
+      - 'export_presets.cfg'
+      - 'utils/update/**'
+      - 'utils/filesystem/**'
+      - '.github/workflows/test-app-update.yml'
+  pull_request:
+    paths:
+      - 'utils/app_update_checker.gd'
+      - 'utils/desktop_app_updater.gd'
+      - 'utils/linux_desktop_integration.gd'
+      - 'dist/linux/kyodai.desktop'
+      - 'export_presets.cfg'
+      - 'utils/update/**'
+      - 'utils/filesystem/**'
+      - '.github/workflows/test-app-update.yml'
+  workflow_dispatch:
+
+env:
+  GODOT_VERSION: 4.7.2
+
+jobs:
+  app-update:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Verify PowerShell for live swap tests
+      run: command -v pwsh && pwsh --version
+
+    - name: Cache Godot editor
+      id: cache-godot
+      uses: actions/cache@v4
+      with:
+        path: godot
+        key: godot-editor-v${{ env.GODOT_VERSION }}-stable-linux
+
+    - name: Download Godot
+      if: steps.cache-godot.outputs.cache-hit != 'true'
+      run: |
+        curl -L -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+        unzip godot.zip -d godot
+        chmod +x godot/*
+
+    - name: Run app update tests
+      env:
+        GODOT_BIN: ${{ github.workspace }}/godot/Godot_v${{ env.GODOT_VERSION }}-stable_linux.x86_64
+        REQUIRE_PWSH_TESTS: "1"
+      run: utils/update/run_app_update_tests.sh
